@@ -21,6 +21,8 @@ export interface FilterGroupOption {
   value: string
   /** Falls back to the raw `value` when omitted. */
   label?: string
+  /** A colour dot before the label: the colour a network is drawn in, say. */
+  color?: string
 }
 
 /**

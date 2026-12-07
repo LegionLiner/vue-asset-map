@@ -2,6 +2,7 @@
 import { computed, reactive, ref, useTemplateRef, watch } from 'vue'
 import { MapWindow, AssetMap, type FilterState, type AssetMapExposed, type ThemeMode } from 'vue-asset-map'
 import LayersMap from './layers/LayersMap.vue'
+import AlfaMap from './alfa/AlfaMap.vue'
 import {
   entities as fixtureEntities,
   filterGroups,
@@ -35,7 +36,11 @@ const map = useTemplateRef<AssetMapExposed>('map')
  * слои с объектами внутри и связями между объектами: другая модель узла на том
  * же самом пакете.
  */
-const variant = ref<'classic' | 'layers'>('classic')
+// Вариант «Карта сети» — по макетам «АльфаАктивы»: уровни детализации, сегменты,
+// подсети, угрозы, история. Открывается сразу по ?alfa в адресе.
+const variant = ref<'classic' | 'layers' | 'alfa'>(
+  typeof location !== 'undefined' && new URLSearchParams(location.search).has('alfa') ? 'alfa' : 'classic',
+)
 
 const theme = ref<ThemeMode>('light')
 const viewId = ref(views[0]?.id)
@@ -277,6 +282,9 @@ const historyControls = [
         >
           Вариант 2
         </button>
+        <button type="button" :class="{ 'pg-bar__button--on': variant === 'alfa' }" @click="variant = 'alfa'">
+          Карта сети
+        </button>
       </span>
 
       <button type="button" @click="theme = theme === 'dark' ? 'light' : 'dark'">
@@ -446,7 +454,9 @@ const historyControls = [
       </template>
     </AssetMap>
 
-    <LayersMap v-else :theme="theme" />
+    <LayersMap v-else-if="variant === 'layers'" :theme="theme" />
+
+    <AlfaMap v-else :theme="theme" />
 
     <div
       v-if="addOpen && variant === 'classic'"

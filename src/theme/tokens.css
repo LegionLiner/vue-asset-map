@@ -9,7 +9,7 @@
  * the `.vam-theme-dark` class, which wins on specificity.
  */
 .vam-root {
-  --vam-bg: #f7f8fa;
+  --vam-bg: #f1f3f7;
   --vam-surface: #ffffff;
   --vam-surface-raised: #ffffff;
   --vam-surface-sunken: #edf0f5;
@@ -28,12 +28,54 @@
   --vam-highlight: #d9822b;
   --vam-highlight-soft: rgba(217, 130, 43, 0.16);
 
-  --vam-edge: #b9c5d6;
+  --vam-edge: #b8c3d3;
   --vam-edge-active: #5a5ee7;
   --vam-edge-dimmed: #e4e9f1;
   --vam-edge-label-bg: #ffffff;
   --vam-edge-width: 1px;
   --vam-edge-width-active: 2px;
+  /*
+   * Resting opacity of an edge drawn in its kind's colour. Below 1 the lines
+   * stay readable without drowning the nodes; an edge touching the selection
+   * goes to full strength.
+   */
+  --vam-edge-opacity: 1;
+  --vam-edge-threat-dash: 5 4;
+
+  /* Danger and success: an asset under threat, a node online. */
+  --vam-danger: #cb5555;
+  --vam-danger-soft: rgba(203, 85, 85, 0.1);
+  --vam-success: #3daa5c;
+
+  /*
+   * Node chrome. The circle is a plate of its own colour with a thin outline;
+   * the halo is the soft ring around a selected or hovered one.
+   */
+  --vam-node-bg: #ffffff;
+  --vam-node-border: #dde4ee;
+  --vam-node-icon: #4d6d9a;
+  --vam-node-halo: rgba(77, 109, 154, 0.14);
+  --vam-node-strong: #4d6d9a;
+  --vam-label-bg: #ffffff;
+  /* Labels on the canvas are set in a face built for small sizes on screen. */
+  --vam-font-map: 'Inter', system-ui, -apple-system, 'Segoe UI', sans-serif;
+  --vam-label-font-size: 12px;
+  --vam-label-line-height: 17px;
+
+  /* Clusters of the detail ladder: the ring's empty share, and the count. */
+  --vam-cluster-ring-off: #cad3e1;
+  --vam-cluster-ring-width: 3px;
+
+  /* Region outlines behind the nodes. */
+  --vam-region-bg: rgba(255, 255, 255, 0.62);
+  --vam-region-border: #dbe2ec;
+
+  /* What is present but not the point right now. */
+  --vam-faded-opacity: 0.3;
+
+  /* The overview map in the corner. */
+  --vam-minimap-width: 200px;
+  --vam-minimap-height: 124px;
 
   /*
    * The three-color palette is handed to markers in declaration order whenever a
@@ -73,6 +115,12 @@
    */
   --vam-node-label-max-width: 127.5px;
   --vam-node-label-min-width: 48px;
+  /*
+   * How wide a label plate may grow. The same as the box by default; with
+   * screen-sized nodes the plate is drawn at screen size while the box is a
+   * reservation on the canvas, so a name can run a little wider than it.
+   */
+  --vam-node-plate-max-width: var(--vam-node-label-max-width);
   --vam-node-label-height: auto;
   --vam-node-label-padding: 3px 4.5px;
   --vam-node-label-radius: 4.5px;
@@ -158,9 +206,19 @@
   --vam-filter-width: 304px;
   --vam-filter-height: 684px;
 
-  --vam-canvas-dot: #dfe5ee;
-  --vam-canvas-dot-size: 1px;
-  --vam-canvas-grid: 20px;
+  --vam-canvas-dot: #d9dfe8;
+  --vam-canvas-dot-size: 1.2px;
+  --vam-canvas-grid: 14px;
+
+  /*
+   * Room taken from the edges of the canvas by panels — filters on the left, a
+   * docked window on the right, a bar along the bottom. The map sets these
+   * while they are open, so the corner controls and the centre of a fit move
+   * clear of them.
+   */
+  --vam-inset-left: 0px;
+  --vam-inset-right: 0px;
+  --vam-inset-bottom: 0px;
 
   /* Animation; overridden by the prefers-reduced-motion block below. */
   --vam-transition: 120ms ease;

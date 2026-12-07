@@ -7,7 +7,7 @@
  * higher specificity rather than reliance on the base tokens.
  */
 .vam-root.vam-theme-light {
-  --vam-bg: #f7f8fa;
+  --vam-bg: #f1f3f7;
   --vam-surface: #ffffff;
   --vam-surface-raised: #ffffff;
   --vam-surface-sunken: #edf0f5;
@@ -26,10 +26,24 @@
   --vam-highlight: #d9822b;
   --vam-highlight-soft: rgba(217, 130, 43, 0.16);
 
-  --vam-edge: #b9c5d6;
+  --vam-edge: #b8c3d3;
   --vam-edge-active: #5a5ee7;
   --vam-edge-dimmed: #e4e9f1;
   --vam-edge-label-bg: #ffffff;
+
+  --vam-danger: #cb5555;
+  --vam-danger-soft: rgba(203, 85, 85, 0.1);
+  --vam-success: #3daa5c;
+
+  --vam-node-bg: #ffffff;
+  --vam-node-border: #dde4ee;
+  --vam-node-icon: #4d6d9a;
+  --vam-node-halo: rgba(77, 109, 154, 0.14);
+  --vam-node-strong: #4d6d9a;
+  --vam-label-bg: #ffffff;
+  --vam-cluster-ring-off: #cad3e1;
+  --vam-region-bg: rgba(255, 255, 255, 0.62);
+  --vam-region-border: #dbe2ec;
 
   --vam-infected-bg: #f9eeee;
   --vam-infected-border: #cb5555;
@@ -56,5 +70,5 @@
   --vam-menu-danger-soft: rgba(203, 85, 85, 0.1);
   --vam-confirm-scrim: rgba(27, 38, 54, 0.45);
 
-  --vam-canvas-dot: #dfe5ee;
+  --vam-canvas-dot: #d9dfe8;
 }

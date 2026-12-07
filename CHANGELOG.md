@@ -3,6 +3,70 @@
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## 1.3.0
+
+Everything the «Карта сети» mockups ask of a network map: a map of hundreds of assets that stays readable at any zoom.
+Each feature is a prop or a slot; a map that sets none of them renders as before. See the new "Network map" guide and
+the "Карта сети" variant of the playground (`?alfa`).
+
+### Added
+
+- **Detail levels.** `detailLevels` folds nodes into clusters by zoom — nodes, groups split into clumps by `radius`,
+  groups, segments — through `clusterBy` per level. Positions never change and layout runs once: a cluster stands at
+  the centre of its members (pushed off any node it landed on), links inside it vanish, links between the same two
+  clusters become one edge, heavier with what it carries. A `ClusterNode` shows the count, a ring split by
+  `clusterRing` (by status by default), the icon of the most common kind and an "open" chip; a click zooms in at least
+  one rung and emits `cluster-click`. `v-model:detailLevel`, `setDetailLevel()`, `getClusters()`, and the draggable,
+  foldable `DetailLadder` (`showDetailLadder`). Core: `clusterGraph`, `levelIndexForZoom`, `levelTargetZoom`,
+  `clusterDiameter`.
+- **Regions.** `regions: { of, padding, labelOf }` outlines the nodes of each region as a soft rounded hull under the
+  map (`RegionLayer`), following drags and filters, and on the overview. Core: `buildRegions`, `regionOutline`,
+  `convexHull`, `smoothPolygon`, `polygonPath`.
+- **Threats and fading.** `threatened` draws assets in the danger colour with a pulse and dashed red connections, and
+  never folds them into a cluster; a folded branch hiding one shows a red "+N". `faded` dims assets that are not the
+  point right now.
+- **Screen-sized nodes.** `nodeScaling: 'screen'` keeps circles, labels and line widths the same size on screen at any
+  zoom. `nodeSize` sets a circle's diameter per entity; `labelMinZoom` the zoom from which its label shows, with labels
+  placed without overlap by priority (core: `placeLabels`). `edgePath: 'straight'` draws lines centre to centre.
+- **Networks as markers.** Markers can be pinned from their dot or the legend: `v-model:selectedMarker`, a pill on top
+  with the marker's new `description`, links inside lit. `Sublabel` objects (`{ text, color, marker }`) colour address
+  lines by network and dim the other networks' lines. `AssetView.showMarkers` hides the dots per view.
+- **Legend.** One line: a caption (`AssetView.legendTitle`), the kinds of connection actually on the map, `legendItems`
+  (dot, ring or line), the node count with "showing N of M" under a filter (`legendCount`), and "folded branches · expand
+  all". `AssetView.legend: 'markers'` lists networks instead; `AssetView.linkTypes` gives a view kinds of its own.
+  Hovering a kind lights its links up.
+- **Search.** `searchMode: 'highlight'` dims instead of hiding; clusters show how many matches they hold.
+  `searchResults` opens a list of matches under the field (arrows, Enter, "in «…»"); picking selects, opens and flies
+  there, unfolding what hides it (`search-pick`).
+- **Edge selection.** A clicked connection stays lit with its two ends while the rest dims.
+- **Controls and slots.** `showZoomControls` (+ the `+`, `-`, `0` keys), `showTooltips` with a `#tooltip` slot,
+  `#top-center` for pills (`MapPill`), `#bottom` for a bar (`MapTimeline`: events, play, seek). Open panels — filters,
+  a docked window, a bottom bar — move the legend and corner controls aside, and fits and `focus` centre on the free
+  part of the canvas. `zoomIn()`, `zoomOut()`, `toggleSubtree()`, `expandAllSubtrees()`, `minZoom`, `maxZoom`.
+- **Details windows.** `detailsTabs` may be a function of the entity, and a tab may carry a `count`;
+  `#details-footer` replaces the edit buttons with a row of your own; the default heading shows the kind's icon and the
+  addresses. `themeConfig.kindLabels` and `statusLabels` name types and states in tooltips and headings.
+- **Filters.** `FilterGroupOption.color` puts a dot before a value; `v-model:open` on `FilterMenu`; the panel runs the
+  height of the map.
+- Plural forms in locale strings: `{count|узел|узла|узлов}`; `pluralForm` is exported.
+
+### Changed
+
+- Theme tokens follow the «АльфаАктивы» design system: a `#f1f3f7` canvas with a 14 px dot grid, and a neutral dark
+  theme (`#202226`) in place of the navy one. New tokens for nodes, labels, clusters, regions, danger and insets.
+- A node's box is as wide as its label ceiling and as tall as its circle, with the label hanging below it: the circle
+  sits exactly where layout put it, edges attach to the circle's centre, and the room beside a small circle belongs to
+  the canvas. The subtree toggle moved to the top-left and shows "+N" while folded.
+- Entity and connection windows share `maxDetailsWindows`: with a cap of one, the window just opened replaces the
+  other kind.
+- Escape, with no window open, clears the clicked connection, then the selection, then the pinned marker.
+
+### Fixed
+
+- Details windows covered the application's toolbar buttons when no custom window was open: `--vam-details-top` was
+  resolved on the root, before the canvas overrode `--vam-windows-top`.
+- Folding or unfolding a custom window did not re-measure the space it takes.
+
 ## 1.2.0
 
 - Added opt-in neighbourhood link visibility, hover previews and a link filter that combines with the active view.

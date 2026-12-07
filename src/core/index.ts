@@ -27,6 +27,16 @@ export {
 export { collapseGraph, groupIdFor, isAggregatedLink, isPageIdOf, pageIdFor } from './collapse'
 export type { CollapseOptions } from './collapse'
 
+export { sublabelText, toSublabel } from './sublabel'
+
+export { clusterDiameter, clusterGraph, levelIndexForZoom, levelTargetZoom } from './cluster'
+export type { ClusterGraphInput, ClusterGraphResult } from './cluster'
+export { convexHull, polygonBounds, polygonPath, regionOutline, smoothPolygon } from './hull'
+export { buildRegions, DEFAULT_REGION_PADDING } from './regions'
+export { placeLabels } from './labels'
+export type { LabelCandidate, LabelObstacle } from './labels'
+export type { RegionMember } from './regions'
+
 export { intersects, SpatialIndex, unionRect } from './spatial'
 export type { Rect, SpatialIndexOptions } from './spatial'
 
@@ -54,9 +64,9 @@ export type { CidrRange } from './ip'
 // Types come from their own modules rather than the `types/index` barrel: the
 // barrel pulls in `types/theme`, which references Vue's `Component`. Even in a
 // type-only import that would make "core without Vue" a matter of trust.
-export type { Badge, EntityId, AssetEntity, XY } from '../types/entity'
+export type { Badge, EntityId, AssetEntity, Sublabel, XY } from '../types/entity'
 export type { AssetLink } from '../types/link'
-export type { AssetView, ProjectionResult } from '../types/view'
+export type { AssetView, LegendItemDef, ProjectionResult } from '../types/view'
 export type { GraphIssue, GraphIssueCode, AssetGraph } from '../types/graph'
 export type {
   AggregatedLink,
@@ -79,3 +89,11 @@ export type {
   NodeMarkerDef,
   ResolvedNodeMarker,
 } from '../types/marker'
+export type {
+  ClusterRingFn,
+  ClusterRingSegment,
+  DetailLevel,
+  MapCluster,
+  RegionOptions,
+  RegionShape,
+} from '../types/cluster'

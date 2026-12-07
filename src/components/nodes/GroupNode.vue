@@ -60,6 +60,8 @@ const classes = computed(() => [
     // A group counts as infected when any single member is captured, otherwise
     // collapsing would conceal the infection.
     'vam-node--infected': map.isInfected(props.id),
+    'vam-node--threat': map.isThreatened(props.id),
+    'vam-node--faded': map.isFaded(props.id),
   },
 ])
 
@@ -84,10 +86,15 @@ function onKeydown(event: KeyboardEvent): void {
     @click="onActivate"
     @keydown="onKeydown"
   >
-    <Handle type="target" :position="Position.Top" class="vam-node__handle" />
-    <Handle type="source" :position="Position.Bottom" class="vam-node__handle" />
+    <div
+      class="vam-node__circle vam-group__circle"
+      @mouseenter="map.onHover({ kind: 'node', id }, $event)"
+      @mousemove="map.onHover({ kind: 'node', id }, $event)"
+      @mouseleave="map.onHover(undefined)"
+    >
+      <Handle type="target" :position="Position.Top" class="vam-node__handle" />
+      <Handle type="source" :position="Position.Bottom" class="vam-node__handle" />
 
-    <div class="vam-node__circle vam-group__circle">
       <span class="vam-group__count">{{ memberCount }}</span>
 
       <span v-if="memberStatuses.length > 0" class="vam-group__statuses">
@@ -101,12 +108,14 @@ function onKeydown(event: KeyboardEvent): void {
       </span>
     </div>
 
-    <div v-if="!map.simplified.value" class="vam-node__info">
-      <span class="vam-node__label">{{ label }}</span>
-      <span class="vam-node__sublabel">{{ map.t('group.members', { count: memberCount }) }}</span>
-      <span v-if="internalLinkCount > 0" class="vam-node__sublabel">
-        {{ map.t('group.internalLinks', { count: internalLinkCount }) }}
-      </span>
+    <div v-if="!map.simplified.value && map.isLabelShown(id)" class="vam-node__below">
+      <div class="vam-node__info">
+        <span class="vam-node__label">{{ label }}</span>
+        <span class="vam-node__sublabel">{{ map.t('group.members', { count: memberCount }) }}</span>
+        <span v-if="internalLinkCount > 0" class="vam-node__sublabel">
+          {{ map.t('group.internalLinks', { count: internalLinkCount }) }}
+        </span>
+      </div>
     </div>
   </div>
 </template>

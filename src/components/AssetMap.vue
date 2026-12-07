@@ -15,19 +15,28 @@ import {
 // inherently an inbound or an outbound side — so strict mode would let a link
 // start anywhere and land nowhere.
 import { ConnectionMode, VueFlow, useNodesInitialized, useVueFlow, type NodeDragEvent } from '@vue-flow/core'
-import type { EntityId, AssetEntity, XY } from '../types/entity'
+import type { EntityId, AssetEntity, Sublabel, XY } from '../types/entity'
 import type { CollapsedGroup, CollapsedLink } from '../types/collapse'
-import type { ProjectionResult } from '../types/view'
+import type { ClusterRingSegment, MapCluster } from '../types/cluster'
+import type { LegendItemDef, ProjectionResult } from '../types/view'
+import type { LinkTypeDef } from '../types/linkType'
 import { isAggregatedLink } from '../core/collapse'
+import { descendantsOf } from '../core/graph'
+import { levelTargetZoom } from '../core/cluster'
+import { sublabelText, toSublabel } from '../core/sublabel'
+import { placeLabels, type LabelCandidate, type LabelObstacle } from '../core/labels'
+import type { Rect } from '../core/spatial'
 import type { FieldDef } from '../types/field'
 import type { FilterState } from '../types/filter'
 import type { AssetGraph } from '../types/graph'
 import type { AssetLink } from '../types/link'
 import type {
+  DetailsTabDef,
   FocusOptions,
   AssetMapExposed,
   AssetMapProps,
   AssetMapSlots,
+  MapTooltipTarget,
   NodeEventPayload,
   PathOptions,
   Viewport,
@@ -41,6 +50,8 @@ import { useSelection } from '../composables/useSelection'
 import { useNodeMarkers } from '../composables/useNodeMarkers'
 import { useFlowElements, type AssetEdgeData, type AssetNodeData } from '../composables/useFlowElements'
 import { useVirtualization } from '../composables/useVirtualization'
+import { useDetailLevels, type UseDetailLevelsReturn } from '../composables/useDetailLevels'
+import { useRegions } from '../composables/useRegions'
 import { provideMapContext, type ArrowDirection, type MapContext } from '../composables/useMapContext'
 import DetailsPanel from './panel/DetailsPanel.vue'
 import LinkDetailsPanel from './panel/LinkDetailsPanel.vue'
@@ -52,6 +63,11 @@ import ConfirmDialog from './ConfirmDialog.vue'
 import MapLegend from './MapLegend.vue'
 import MiniMap, { type MiniMapNode } from './MiniMap.vue'
 import LodCanvas from './LodCanvas.vue'
+import RegionLayer from './RegionLayer.vue'
+import ZoomControls from './controls/ZoomControls.vue'
+import DetailLadder from './controls/DetailLadder.vue'
+import MapTooltip from './MapTooltip.vue'
+import MapPill from './MapPill.vue'
 import { buildEdgeTypes, buildNodeTypes } from '../registry/nodeRegistry'
 import { createTranslator, resolveLocale } from '../locale/index'
 import { blastRadius, findShortestPath, neighborhood, type ShortestPathResult } from '../core/traverse'
@@ -87,6 +103,16 @@ const props = withDefaults(defineProps<AssetMapProps<E, L>>(), {
   // `default: undefined` collapsing would be off by default — the exact opposite
   // of the intended "a group of more than 10 children is collapsed".
   collapse: undefined,
+  showDetailLadder: true,
+  edgePath: 'bezier',
+  nodeScaling: 'zoom',
+  searchMode: 'filter',
+  searchResults: 0,
+  showZoomControls: false,
+  showTooltips: false,
+  legendCount: true,
+  minZoom: 0.1,
+  maxZoom: 2.5,
 })
 
 const emit = defineEmits<{
@@ -134,6 +160,10 @@ const emit = defineEmits<{
   'layout-start': [engine: string]
   'layout-done': [payload: { engine: string; positions: number }]
   error: [error: unknown]
+  /** A cluster was clicked; the map zooms in on it. */
+  'cluster-click': [payload: { id: string; cluster: MapCluster; event: MouseEvent }]
+  /** A match was picked from the search list; the map selects it and flies there. */
+  'search-pick': [payload: { id: EntityId; entity: AssetEntity<E> | undefined }]
 }>()
 
 /**
@@ -173,6 +203,10 @@ const collapsedNodes = defineModel<Set<EntityId>>('collapsedNodes', {
  * `JSON.stringify` to `{}`.
  */
 const positions = defineModel<Record<EntityId, XY>>('positions', { default: () => ({}) })
+/** Id of the detail level on screen; follows the zoom, and flies to a level when set. */
+const detailLevelModel = defineModel<string | undefined>('detailLevel', { default: undefined })
+/** Marker pinned from its dot or the legend. */
+const selectedMarker = defineModel<string | undefined>('selectedMarker', { default: undefined })
 
 defineSlots<AssetMapSlots<E, L>>()
 
@@ -201,6 +235,7 @@ const filterState = useFilters(
   filters,
   computed(() => props.filterOptions),
   computed(() => props.searchDebounce),
+  computed(() => props.searchMode),
 )
 
 const collapseState = useCollapse(
@@ -292,7 +327,9 @@ const visibleNodeIds = computed(() =>
     ? new Set(Array.from(filteredProjection.value.entityIds, resolveVisual))
     : undefined,
 )
-const matchedVisualIds = computed(() => new Set(Array.from(filterState.matchedIds.value, resolveVisual)))
+// Mapped onto what is drawn — a hit inside a cluster lights the cluster up.
+// Lazy: `resolveDisplay` needs the detail ladder, which is set up further down.
+const matchedVisualIds = computed(() => new Set(Array.from(filterState.matchedIds.value, resolveDisplay)))
 
 const displayedGroups = computed(() => {
   const groups = collapseState.groups.value
@@ -348,22 +385,44 @@ const NODE_CIRCLE_ROOT = 60
  * caps how many lines fit the design. There is no limit of the package's own — an
  * entity with six sublabels draws six.
  */
-function sublabelsOf(id: EntityId): readonly string[] {
+function sublabelsOf(id: EntityId): readonly Sublabel[] {
   if (!showSublabels.value || simplified.value) return []
 
   const sublabels = graph.value.entities.get(id)?.sublabels
   if (!sublabels || sublabels.length === 0) return []
 
   const max = props.maxSublabels
-  return max === undefined ? sublabels : sublabels.slice(0, Math.max(0, max))
+  const kept = max === undefined ? sublabels : sublabels.slice(0, Math.max(0, max))
+  return kept.map(toSublabel)
+}
+
+/**
+ * The detail ladder, set up once the layout exists. Declared ahead so the size
+ * functions the layout is given can see clusters without a temporal dead zone:
+ * layout calls them during setup, before the ladder is built.
+ */
+const ladder: { current?: UseDetailLevelsReturn } = {}
+
+/**
+ * Circle diameter of a node, in px.
+ *
+ * `nodeSize` decides for an entity; a cluster carries its own; anything else —
+ * a collapsed group, an unknown id — is a child-sized circle.
+ */
+function diameterOf(id: string): number {
+  const entity = graph.value.entities.get(id)
+  if (entity) {
+    const custom = props.nodeSize?.(entity as AssetEntity<E>)
+    if (custom !== undefined && custom > 0) return custom
+    return graph.value.parentOf.get(id) === null ? NODE_CIRCLE_ROOT : NODE_CIRCLE
+  }
+  return ladder.current?.clusterById.value.get(id)?.size ?? NODE_CIRCLE
 }
 
 function sizeOf(nodeId: string): NodeSize {
-  const circle = graph.value.parentOf.get(nodeId) === null ? NODE_CIRCLE_ROOT : NODE_CIRCLE
-
   return {
     width: NODE_LABEL_WIDTH,
-    height: circle + NODE_LABEL_GAP + NODE_LABEL_HEIGHT,
+    height: diameterOf(nodeId) + NODE_LABEL_GAP + NODE_LABEL_HEIGHT,
   }
 }
 
@@ -392,6 +451,7 @@ const markerState = useNodeMarkers(
   graph,
   computed(() => props.markers),
   computed(() => props.markerHoverDelay),
+  selectedMarker,
 )
 
 const selectionState = useSelection(selection)
@@ -404,22 +464,16 @@ watch(
 const nodeTypes = computed(() => buildNodeTypes(props.nodeTypes))
 const edgeTypes = computed(() => buildEdgeTypes(props.edgeTypes))
 
-/** Declared connection kinds by id, for the edges, the legend and the type select. */
-const linkTypeById = computed(() => new Map((props.linkTypes ?? []).map((type) => [type.id, type])))
+/**
+ * Kinds of connection in effect: the open view's own, else the map's.
+ *
+ * A logical view colours its lines by network, a physical one by cable; one
+ * list for both would put networks in the physical legend.
+ */
+const activeLinkTypes = computed<readonly LinkTypeDef[]>(() => view.value?.linkTypes ?? props.linkTypes ?? [])
 
-const { nodes, edges, nodeTemplates, edgeTemplates, isVisible, materialize } = useFlowElements({
-  graph,
-  collapsed: collapseState.collapsed,
-  positionOf: layoutState.positionOf,
-  filterVisibleIds: computed(() => (filterState.active.value ? filterState.visibleIds.value : undefined)),
-  visibleNodeIds,
-  displayedLinks,
-  displayedGroups,
-  nodeTypes,
-  edgeTypes,
-  draggable: ref(true),
-  connectable: computed(() => props.editable),
-})
+/** Declared connection kinds by id, for the edges, the legend and the type select. */
+const linkTypeById = computed(() => new Map(activeLinkTypes.value.map((type) => [type.id, type])))
 
 const {
   fitView: flowFitView,
@@ -429,6 +483,80 @@ const {
   viewport: flowViewport,
   dimensions: canvasSize,
 } = useVueFlow()
+
+/* ------------------------------------------------------- detail levels -- */
+
+/** Entities under threat: they never fold, whatever their bucket. */
+const threatenedIds = computed<ReadonlySet<EntityId>>(() => new Set(props.threatened ?? []))
+
+const displayedGroupById = computed(() => new Map(displayedGroups.value.map((group) => [group.id, group])))
+
+/** Room a cluster's caption takes under its circle, in px. */
+const CLUSTER_LABEL_SPACE = NODE_LABEL_GAP + 24
+
+const levels = useDetailLevels({
+  graph,
+  collapsed: collapseState.collapsed,
+  links: displayedLinks,
+  groups: displayedGroupById,
+  visibleIds: visibleNodeIds,
+  levels: computed(() => props.detailLevels),
+  zoom: computed(() => flowViewport.value.zoom),
+  positionOf: layoutState.positionOf,
+  sizeOf,
+  diameterOf,
+  labelSpace: CLUSTER_LABEL_SPACE,
+  screenSized: computed(() => props.nodeScaling === 'screen'),
+  keep: (id) => {
+    if (threatenedIds.value.has(id)) return true
+    // A group holding a threat keeps it in sight too.
+    const group = displayedGroupById.value.get(id)
+    return group !== undefined && group.memberIds.some((member) => threatenedIds.value.has(member))
+  },
+})
+ladder.current = levels
+
+/** Where an entity is drawn right now: itself, the group hiding it, or the cluster holding either. */
+const resolveDisplay = (id: EntityId): string => {
+  const visual = resolveVisual(id)
+  return levels.clusterOf(visual) ?? visual
+}
+
+/** Display ids a filter leaves; `undefined` while none is active. */
+const displayVisibleIds = computed(() => {
+  const visual = visibleNodeIds.value
+  if (!visual) return undefined
+  if (!levels.active.value) return visual
+  const out = new Set<string>()
+  for (const id of visual) out.add(levels.clusterOf(id) ?? id)
+  return out
+})
+
+/** Links as drawn: folded onto clusters at the current level. */
+const drawnLinks = computed(() => levels.topology.value.links)
+
+const regionShapes = useRegions({
+  options: computed(() => props.regions),
+  collapsed: collapseState.collapsed,
+  visibleIds: visibleNodeIds,
+  centerOf: levels.centerOf,
+  entitiesOf: levels.entitiesOf,
+})
+
+const { nodes, edges, nodeTemplates, edgeTemplates, isVisible, materialize } = useFlowElements({
+  graph,
+  collapsed: levels.topology,
+  positionOf: levels.positionOf,
+  filterVisibleIds: computed(() => (filterState.active.value ? filterState.visibleIds.value : undefined)),
+  visibleNodeIds: displayVisibleIds,
+  displayedLinks: drawnLinks,
+  displayedGroups,
+  clusters: levels.clusterById,
+  nodeTypes,
+  edgeTypes,
+  draggable: ref(true),
+  connectable: computed(() => props.editable),
+})
 
 /** Whether the map culls by itself; see the `virtualize` prop. */
 const virtualized = computed(() => {
@@ -440,19 +568,19 @@ const virtualized = computed(() => {
 const virtualization = useVirtualization({
   enabled: virtualized,
   graph,
-  topology: layoutState.topology,
+  // What is drawn, not what was laid out: at a detail level the index holds the
+  // clusters, and a new level is a new topology — the index rebuilds with it.
+  topology: computed(() => (levels.active.value ? levels.topology.value : layoutState.topology.value)),
   layoutPositions: layoutState.positions,
   manual: positions,
-  positionOf: layoutState.positionOf,
-  sizeOf,
+  positionOf: levels.positionOf,
+  sizeOf: levels.sizeOf,
   viewport: flowViewport,
   canvas: canvasSize,
 })
 
 /** Zoomed out on a virtualized map: dots on a canvas instead of mounted nodes. */
-const canvasLod = computed(
-  () => virtualized.value && props.lodCanvas && flowViewport.value.zoom < props.lodThreshold,
-)
+const canvasLod = computed(() => virtualized.value && props.lodCanvas && simplified.value)
 
 const NO_ELEMENTS = { nodes: [], edges: [] }
 
@@ -531,10 +659,31 @@ watch(view, () => {
 const minimapNodes = computed<MiniMapNode[]>(() => {
   if (!props.showMinimap) return []
   const out: MiniMapNode[] = []
+
+  // With regions, the overview is a map of places: the outlines carry the
+  // picture, and only what stands outside them — or is under threat — is a dot.
+  const regionOf = props.regions?.of
+  if (regionOf) {
+    const visible = visibleNodeIds.value
+    for (const id of collapseState.collapsed.value.nodeIds) {
+      if (visible && !visible.has(id)) continue
+      const entities = levels.entitiesOf(id)
+      const first = entities[0]
+      if (!first) continue
+      const threat = entities.some((entity) => threatenedIds.value.has(entity.id))
+      const region = regionOf(first)
+      if (!threat && region !== null && region !== undefined) continue
+      const center = levels.centerOf(id)
+      if (!center) continue
+      out.push({ id, x: center.x, y: center.y, width: 0, height: 0, variant: threat ? 'danger' : 'dot' })
+    }
+    return out
+  }
+
   for (const id of nodeTemplates.value.keys()) {
     if (!isVisible(id)) continue
-    const position = layoutState.positionOf(id) ?? { x: 0, y: 0 }
-    const size = sizeOf(id)
+    const position = levels.positionOf(id) ?? { x: 0, y: 0 }
+    const size = levels.sizeOf(id)
     out.push({
       id,
       x: position.x,
@@ -548,12 +697,21 @@ const minimapNodes = computed<MiniMapNode[]>(() => {
   return out
 })
 
-/** A click on the overview centres the canvas on the point it reports. */
-function focusPoint(point: XY): void {
-  void setCenter(point.x, point.y, { zoom: flowViewport.value.zoom, duration: 200 })
+/**
+ * A click on the overview centres the canvas on the point it reports. Instant
+ * while dragging across it, so the view follows the pointer instead of lagging
+ * a fifth of a second behind.
+ */
+function focusPoint(point: XY, options?: { instant?: boolean }): void {
+  void setCenter(point.x, point.y, { zoom: flowViewport.value.zoom, duration: options?.instant ? 0 : 200 })
 }
 
-const simplified = computed(() => flowViewport.value.zoom < props.lodThreshold)
+// Detail levels replace the LOD: clusters already keep the count of things on
+// screen low when zoomed out, and a simplified node would drop its label just
+// when the level asks for it.
+const simplified = computed(
+  () => (props.detailLevels?.length ?? 0) === 0 && flowViewport.value.zoom < props.lodThreshold,
+)
 
 /** Two-way viewport sync, guarded against an update loop. */
 let syncingViewport = false
@@ -574,12 +732,12 @@ watch(viewport, (next) => {
   })
 })
 
-const highlightedNodeIds = computed(() => new Set((pathResult.value?.nodeIds ?? []).map(resolveVisual)))
+const highlightedNodeIds = computed(() => new Set((pathResult.value?.nodeIds ?? []).map(resolveDisplay)))
 const highlightedEdgeIds = computed(() => {
   const originals = new Set(pathResult.value?.linkIds)
   const visual = new Set<string>()
   if (originals.size) {
-    for (const link of displayedLinks.value) {
+    for (const link of drawnLinks.value) {
       if (
         isAggregatedLink(link) ? link.sourceLinkIds.some((id) => originals.has(id)) : originals.has(link.id)
       ) {
@@ -633,6 +791,7 @@ function onNodeClick(id: string, event: MouseEvent): void {
   const additive = event.shiftKey || event.ctrlKey || event.metaKey
 
   selectionState.toggle(id, additive)
+  selectedEdge.value = undefined
 
   // A modified click only builds up a selection: someone picking a second node to
   // trace a path to does not want a window over the map for every node they
@@ -664,14 +823,33 @@ function onGroupToggle(groupId: string): void {
   else emit('collapse', { groupId, group })
 }
 
+/**
+ * The edge last clicked. It stays lit, with its two ends, and everything else
+ * steps back — reading one connection is the point of having clicked it.
+ */
+const selectedEdge = ref<string>()
+
 function onEdgeClick(id: string, event: MouseEvent): void {
   // An aggregated edge stands for several links at once and has no single
-  // record to describe, so it opens no window — the click still reports.
+  // record to describe, so it opens no window — the click still reports. A
+  // bundle of one is still that one link, re-homed onto a cluster.
   const link = (edgeTemplates.value.get(id)?.data as AssetEdgeData | undefined)?.link
   if (!link) return
   const sourceLinkIds = isAggregatedLink(link) ? [...link.sourceLinkIds] : [link.id]
-  if (!isAggregatedLink(link)) openLink(id)
+  const single = !isAggregatedLink(link) ? link.id : sourceLinkIds.length === 1 ? sourceLinkIds[0] : undefined
+  if (single !== undefined && graph.value.links.has(single)) openLink(single)
+  // The node selection stays: in the neighbourhood mode it decides which edges
+  // are drawn at all. The edge's own focus outranks it while it lasts.
+  selectedEdge.value = id
   emit('edge-click', { id, event, sourceLinkIds, count: sourceLinkIds.length })
+}
+
+/** A cluster opens by zooming in on it: its members, at least one rung closer. */
+function onClusterClick(id: string, event: MouseEvent): void {
+  const cluster = levels.clusterById.value.get(id)
+  if (!cluster) return
+  emit('cluster-click', { id, cluster, event })
+  void zoomToCluster(cluster)
 }
 
 /** The button on a node itself: folds its subtree away and back. */
@@ -700,6 +878,7 @@ function onPaneClick(event: MouseEvent): void {
 
   selectionState.clear()
   clearHighlight()
+  selectedEdge.value = undefined
   emit('pane-click', event)
 }
 
@@ -778,18 +957,18 @@ const ARROW_VECTORS: Readonly<Record<ArrowDirection, XY>> = {
  * take you to a node that sits to the side, or below.
  */
 function onArrowNavigate(id: string, direction: ArrowDirection): void {
-  const origin = layoutState.positionOf(id)
+  const origin = levels.positionOf(id)
   if (!origin) return
 
   const vector = ARROW_VECTORS[direction]
   let best: string | undefined
   let bestScore = 0
 
-  for (const link of displayedLinks.value) {
+  for (const link of drawnLinks.value) {
     const neighborId = link.source === id ? link.target : link.target === id ? link.source : undefined
     if (neighborId === undefined) continue
 
-    const target = layoutState.positionOf(neighborId)
+    const target = levels.positionOf(neighborId)
     if (!target) continue
 
     const dx = target.x - origin.x
@@ -820,13 +999,54 @@ function onArrowNavigate(id: string, direction: ArrowDirection): void {
   )
 }
 
+/** Keys typed into a field are text, not shortcuts. */
+function isTyping(target: EventTarget | null): boolean {
+  if (!(target instanceof HTMLElement)) return false
+  const tag = target.tagName.toLowerCase()
+  return tag === 'input' || tag === 'textarea' || tag === 'select' || target.isContentEditable
+}
+
 function onRootKeydown(event: KeyboardEvent): void {
-  if (event.key !== 'Escape') return
-  // Escape closes the topmost window rather than clearing the selection: the
-  // windows are what covers the map, so they are what the user wants gone first.
-  // One per press — closing them all at once is too blunt.
-  const topmost = openDetails.value.at(-1)
-  if (topmost !== undefined) closeDetail(topmost)
+  if (event.key === 'Escape') {
+    // Escape closes the topmost window rather than clearing the selection: the
+    // windows are what covers the map, so they are what the user wants gone first.
+    // One per press — closing them all at once is too blunt.
+    const topmost = openDetails.value.at(-1)
+    if (topmost !== undefined) {
+      closeDetail(topmost)
+      return
+    }
+    const topLink = openLinks.value.at(-1)
+    if (topLink !== undefined) {
+      closeLink(topLink)
+      return
+    }
+    // Then whatever is lit, most specific first.
+    if (selectedEdge.value !== undefined) {
+      selectedEdge.value = undefined
+      return
+    }
+    if (selection.value.length > 0) {
+      selectionState.clear()
+      return
+    }
+    if (selectedMarker.value !== undefined) selectedMarker.value = undefined
+    return
+  }
+
+  // Zoom from the keyboard, as on any map — but only while nothing is being typed.
+  if (!props.showZoomControls || isTyping(event.target) || event.ctrlKey || event.metaKey || event.altKey)
+    return
+  if (event.key === '+' || event.key === '=') {
+    event.preventDefault()
+    void zoomIn()
+  } else if (event.key === '-') {
+    event.preventDefault()
+    void zoomOut()
+  } else if (event.key === '0') {
+    event.preventDefault()
+    void fitView()
+  }
 }
 
 /**
@@ -864,22 +1084,146 @@ function measureCustomWindows(): void {
     return
   }
 
-  const layerTop = layer.getBoundingClientRect().top
+  const bounds = layer.getBoundingClientRect()
+  const layerTop = bounds.top
   let occupied = 0
+  let docked = 0
   for (const child of layer.children) {
     const rect = child.getBoundingClientRect()
     if (rect.height === 0) continue
     if (rect.top - layerTop > TOP_BAND_PX) continue
     occupied = Math.max(occupied, rect.bottom - layerTop)
+    // Docked on the right and unfolded: it covers that edge the way a details
+    // window does, and the corner controls have to move clear of it too.
+    const atRight = bounds.right - rect.right <= TOP_BAND_PX
+    if (atRight && !child.classList.contains('vam-window--collapsed')) docked = Math.max(docked, rect.width)
   }
 
   customWindowsHeight.value = occupied
+  customDockedWidth.value = docked
 }
 
+/** Width of the consumer's windows docked on the right, unfolded; `0` when none. */
+const customDockedWidth = ref(0)
+
 // Measured at start-up and before a window opens: that is when the space
-// already taken up top has to be known.
+// already taken up top has to be known. A custom window that folds to its bar
+// or unfolds again changes that space too, so the layer is watched as well.
 onMounted(measureCustomWindows)
 watch(openDetails, () => void nextTick(measureCustomWindows))
+
+let windowsObserver: ResizeObserver | undefined
+let windowsMutations: MutationObserver | undefined
+watch(
+  windowsLayer,
+  (layer) => {
+    windowsObserver?.disconnect()
+    windowsMutations?.disconnect()
+    windowsObserver = undefined
+    windowsMutations = undefined
+    if (!layer || typeof ResizeObserver === 'undefined') return
+    const observer = new ResizeObserver(() => measureCustomWindows())
+    windowsObserver = observer
+    const observeAll = (): void => {
+      for (const child of layer.children) observer.observe(child)
+    }
+    observeAll()
+    observer.observe(layer)
+    // Windows come and go with the application's own state; each newcomer is
+    // watched from the moment it is mounted, and its arrival is measured.
+    if (typeof MutationObserver !== 'undefined') {
+      windowsMutations = new MutationObserver(() => {
+        observeAll()
+        measureCustomWindows()
+      })
+      windowsMutations.observe(layer, {
+        childList: true,
+        subtree: true,
+        attributes: true,
+        attributeFilter: ['class'],
+      })
+    }
+  },
+  { flush: 'post' },
+)
+onScopeDispose(() => {
+  windowsObserver?.disconnect()
+  windowsMutations?.disconnect()
+})
+
+/* ----------------------------------------------------------------- insets -- */
+
+/** Whether the filter panel is open: it covers the left edge of the canvas. */
+const filtersOpen = ref(false)
+
+/** Width of docked windows by key: entity and link windows at their home spot. */
+const dockedWidths = ref(new Map<string, number>())
+
+function onDockChange(key: string, state: { docked: boolean; width: number }): void {
+  const next = new Map(dockedWidths.value)
+  if (state.docked && state.width > 0) next.set(key, state.width)
+  else next.delete(key)
+  dockedWidths.value = next
+}
+
+// A window that closes takes its width with it.
+watch([openDetails, openLinks], ([details, linkIds]) => {
+  const open = new Set([...details.map((id) => `entity:${id}`), ...linkIds.map((id) => `link:${id}`)])
+  let changed = false
+  const next = new Map(dockedWidths.value)
+  for (const key of next.keys()) {
+    if (!open.has(key)) {
+      next.delete(key)
+      changed = true
+    }
+  }
+  if (changed) dockedWidths.value = next
+})
+
+/** Height of the bar in the `#bottom` slot. */
+const bottomBar = ref<HTMLElement>()
+const bottomHeight = ref(0)
+let bottomObserver: ResizeObserver | undefined
+watch(
+  bottomBar,
+  (element) => {
+    bottomObserver?.disconnect()
+    bottomObserver = undefined
+    if (!element) {
+      bottomHeight.value = 0
+      return
+    }
+    bottomHeight.value = element.offsetHeight
+    if (typeof ResizeObserver === 'undefined') return
+    bottomObserver = new ResizeObserver(() => {
+      bottomHeight.value = bottomBar.value?.offsetHeight ?? 0
+    })
+    bottomObserver.observe(element)
+  },
+  { flush: 'post' },
+)
+onScopeDispose(() => bottomObserver?.disconnect())
+
+/** Gap kept between a panel and the controls beside it, in px. */
+const PANEL_GAP = 12
+/** The filter panel's width, mirroring `--vam-filter-width`. */
+const FILTER_PANEL_WIDTH = 304
+
+/**
+ * Room panels take from each side of the canvas, in px.
+ *
+ * Fits and centring aim at the free middle, and the corner controls move clear
+ * of whatever is open — a zoom button under a window cannot be pressed.
+ */
+const insets = computed(() => {
+  let right = customDockedWidth.value > 0 ? customDockedWidth.value + PANEL_GAP : 0
+  for (const width of dockedWidths.value.values()) right = Math.max(right, width + PANEL_GAP)
+  return {
+    left: filtersOpen.value ? FILTER_PANEL_WIDTH + PANEL_GAP : 0,
+    right,
+    bottom: bottomHeight.value > 0 ? bottomHeight.value + PANEL_GAP : 0,
+  }
+})
 
 /**
  * Top offsets for the floating windows.
@@ -897,12 +1241,35 @@ const canvasStyle = computed<Record<string, string> | undefined>(() => {
 
   if (props.showToolbar && slots['toolbar-right']) {
     style['--vam-windows-top'] = 'calc(var(--vam-space-3) + var(--vam-toolbar-height) + var(--vam-space-2))'
+    // Restated here: a custom property that refers to another is resolved where
+    // it is declared, so the root's `--vam-details-top` still holds the root's
+    // windows offset and would put details windows over the toolbar buttons.
+    style['--vam-details-top'] = 'var(--vam-windows-top)'
   }
 
   if (customWindowsHeight.value > 0) {
     style['--vam-details-top'] =
       `calc(var(--vam-windows-top) + ${customWindowsHeight.value}px + var(--vam-space-2))`
   }
+
+  const { left, right, bottom } = insets.value
+  if (left > 0) style['--vam-inset-left'] = `${left}px`
+  if (right > 0) style['--vam-inset-right'] = `${right}px`
+  if (bottom > 0) style['--vam-inset-bottom'] = `${bottom}px`
+
+  if (props.nodeScaling === 'screen') {
+    const zoom = flowViewport.value.zoom > 0 ? flowViewport.value.zoom : 1
+    style['--vam-node-scale'] = String(1 / zoom)
+  }
+
+  if (canvasSize.value.height > 0) style['--vam-canvas-height'] = `${canvasSize.value.height}px`
+
+  // Room the legend leaves for the corner row, so the two never overlap.
+  let reserve = 0
+  if (props.showMinimap && right === 0) reserve += 208
+  if (props.showDetailLadder && (props.detailLevels?.length ?? 0) > 0) reserve += 166
+  if (props.showZoomControls) reserve += 48
+  if (reserve > 0) style['--vam-legend-reserve'] = `${reserve + PANEL_GAP}px`
 
   return Object.keys(style).length > 0 ? style : undefined
 })
@@ -927,13 +1294,31 @@ function openDetail(id: EntityId, options?: { newWindow?: boolean }): void {
     // the window's dragged position for no reason.
     if (openDetails.value.length === 1 && openDetails.value[0] === id) return
     openDetails.value = [id]
+    shareCap('details', 1)
     return
   }
 
   const rest = openDetails.value.filter((candidate) => candidate !== id)
   const next = [...rest, id]
-  openDetails.value =
-    next.length > maxDetailWindows.value ? next.slice(next.length - maxDetailWindows.value) : next
+  const kept = next.length > maxDetailWindows.value ? next.slice(next.length - maxDetailWindows.value) : next
+  openDetails.value = kept
+  shareCap('details', kept.length)
+}
+
+/**
+ * Entity and connection windows share one cap: they sit in the same corner. The
+ * kind just opened keeps its windows; the other kind gives up its oldest ones.
+ * With a cap of one, a connection clicked after a node replaces its window.
+ */
+function shareCap(kept: 'details' | 'links', keptCount: number): void {
+  // The kept list's new length comes in as an argument: under `v-model` the
+  // model still reads the old value until the parent passes the new one back.
+  const other = kept === 'details' ? openLinks.value : openDetails.value
+  const over = keptCount + other.length - maxDetailWindows.value
+  if (over <= 0) return
+  const trimmed = other.slice(Math.min(over, other.length))
+  if (kept === 'details') openLinks.value = trimmed
+  else openDetails.value = trimmed
 }
 
 function closeDetail(id: EntityId): void {
@@ -955,13 +1340,15 @@ function openLink(id: string, options?: { newWindow?: boolean }): void {
   if (!stacking) {
     if (openLinks.value.length === 1 && openLinks.value[0] === id) return
     openLinks.value = [id]
+    shareCap('links', 1)
     return
   }
 
   const rest = openLinks.value.filter((candidate) => candidate !== id)
   const next = [...rest, id]
-  openLinks.value =
-    next.length > maxDetailWindows.value ? next.slice(next.length - maxDetailWindows.value) : next
+  const kept = next.length > maxDetailWindows.value ? next.slice(next.length - maxDetailWindows.value) : next
+  openLinks.value = kept
+  shareCap('links', kept.length)
 }
 
 function closeLink(id: string): void {
@@ -970,6 +1357,13 @@ function closeLink(id: string): void {
   // A link abandoned before its first save leaves with its window: it was never
   // in the data, and keeping the id around would reopen an empty form later.
   if (pendingLinkId.value === id) pendingLinkId.value = undefined
+  // Closing the window of the clicked edge puts the map back as it was.
+  const lit = selectedEdge.value
+  if (lit !== undefined) {
+    const link = (edgeTemplates.value.get(lit)?.data as AssetEdgeData | undefined)?.link
+    const originals = link ? (isAggregatedLink(link) ? link.sourceLinkIds : [link.id]) : []
+    if (lit === id || originals.includes(id)) selectedEdge.value = undefined
+  }
 }
 
 /**
@@ -1126,7 +1520,7 @@ const resolvedLinkFields = computed<FieldDef[]>(() => {
       key: 'type',
       label: t.value('link.type'),
       type: 'select',
-      options: (props.linkTypes ?? []).map((type) => ({ value: type.id, label: type.label ?? type.id })),
+      options: activeLinkTypes.value.map((type) => ({ value: type.id, label: type.label ?? type.id })),
     },
     { key: 'label', label: t.value('details.title') },
     { key: 'meta.speed', label: t.value('link.speed') },
@@ -1247,7 +1641,7 @@ watch(
 )
 
 const selectionFocusIds = computed(
-  () => new Set(Array.from(selectedNeighborhood.value?.entityIds ?? [], resolveVisual)),
+  () => new Set(Array.from(selectedNeighborhood.value?.entityIds ?? [], resolveDisplay)),
 )
 
 const selectionFocusActive = computed(() => selectionFocusIds.value.size > 0)
@@ -1275,13 +1669,13 @@ const infectedIds = computed<ReadonlySet<EntityId>>(() => {
 
 const infectedVisualIds = computed<ReadonlySet<string>>(() => {
   const visual = new Set<string>()
-  for (const id of infectedIds.value) visual.add(resolveVisual(id))
+  for (const id of infectedIds.value) visual.add(resolveDisplay(id))
   return visual
 })
 
 const infectionSourceIds = computed<ReadonlySet<string>>(() => {
   const sources = new Set<string>()
-  for (const id of props.infected ?? []) sources.add(resolveVisual(id))
+  for (const id of props.infected ?? []) sources.add(resolveDisplay(id))
   return sources
 })
 
@@ -1296,7 +1690,7 @@ const infectedEdgeIds = computed<ReadonlySet<string>>(() => {
   const edges = new Set<string>()
   if (infectedVisualIds.value.size === 0) return edges
 
-  for (const link of collapseState.collapsed.value.links) {
+  for (const link of drawnLinks.value) {
     if (infectedVisualIds.value.has(link.source) && infectedVisualIds.value.has(link.target)) {
       edges.add(link.id)
     }
@@ -1304,31 +1698,134 @@ const infectedEdgeIds = computed<ReadonlySet<string>>(() => {
   return edges
 })
 
-/** The hovered marker's members, mapped onto collapsed-graph node ids. */
+/**
+ * Drawn nodes standing for a threatened entity: the entity itself, or a group
+ * holding it. A node whose folded branch hides one is not itself under threat —
+ * its "+N" badge says so instead.
+ */
+const threatDisplayIds = computed<ReadonlySet<string>>(() => {
+  const out = new Set<string>()
+  for (const id of threatenedIds.value) {
+    const display = resolveDisplay(id)
+    if (display === id || !graph.value.entities.has(display)) out.add(display)
+  }
+  return out
+})
+
+/** Nodes whose folded branch hides a threatened entity. */
+const threatHiddenIn = computed<ReadonlySet<string>>(() => {
+  const out = new Set<string>()
+  for (const id of threatenedIds.value) {
+    const display = resolveDisplay(id)
+    if (display !== id && graph.value.entities.has(display)) out.add(display)
+  }
+  return out
+})
+
+/** Edges with an end under threat: the line carries the alarm too. */
+const threatEdgeIds = computed<ReadonlySet<string>>(() => {
+  const edges = new Set<string>()
+  if (threatDisplayIds.value.size === 0) return edges
+  for (const link of drawnLinks.value) {
+    if (threatDisplayIds.value.has(link.source) || threatDisplayIds.value.has(link.target)) edges.add(link.id)
+  }
+  return edges
+})
+
+/** Drawn nodes every entity of which is faded. */
+const fadedDisplayIds = computed<ReadonlySet<string>>(() => {
+  const faded = new Set(props.faded ?? [])
+  const out = new Set<string>()
+  if (faded.size === 0) return out
+  // A drawn node is faded only when nothing behind it is current: a cluster
+  // with one asset that exists still stands.
+  const partlyCurrent = new Set<string>()
+  for (const id of filteredProjection.value.entityIds) {
+    const display = resolveDisplay(id)
+    if (faded.has(id)) out.add(display)
+    else partlyCurrent.add(display)
+  }
+  for (const id of partlyCurrent) out.delete(id)
+  return out
+})
+
+const fadedEdgeIds = computed<ReadonlySet<string>>(() => {
+  const edges = new Set<string>()
+  if (fadedDisplayIds.value.size === 0) return edges
+  for (const link of drawnLinks.value) {
+    if (fadedDisplayIds.value.has(link.source) || fadedDisplayIds.value.has(link.target)) edges.add(link.id)
+  }
+  return edges
+})
+
+/** The marker in effect — hovered or pinned — and its members, mapped onto what is drawn. */
 const markerFocusIds = computed<ReadonlySet<string>>(() => {
-  if (markerState.hoveredMarker.value === undefined) return new Set()
+  if (markerState.activeMarker.value === undefined) return new Set()
   const focus = new Set<string>()
-  for (const id of markerState.memberIds.value) focus.add(resolveVisual(id))
+  for (const id of markerState.memberIds.value) focus.add(resolveDisplay(id))
   return focus
 })
 
-const markerFocusActive = computed(() => markerState.hoveredMarker.value !== undefined)
+const markerFocusActive = computed(() => markerState.activeMarker.value !== undefined)
+
+/** A kind of connection pointed at in the legend. */
+const hoveredLinkType = ref<string>()
+
+/** Original link types of a drawn edge: its own, or every kind in a bundle. */
+function typesOf(link: CollapsedLink<unknown>): readonly string[] {
+  if (isAggregatedLink(link) && link.typeCounts) return Object.keys(link.typeCounts)
+  return link.type !== undefined ? [link.type] : []
+}
+
+/** Edges of the hovered kind, and the nodes at their ends. */
+const linkTypeFocus = computed(() => {
+  const type = hoveredLinkType.value
+  if (type === undefined) return undefined
+  const edgeIds = new Set<string>()
+  const nodeIds = new Set<string>()
+  for (const link of drawnLinks.value) {
+    if (!typesOf(link).includes(type)) continue
+    edgeIds.add(link.id)
+    nodeIds.add(link.source)
+    nodeIds.add(link.target)
+  }
+  return { edgeIds, nodeIds }
+})
+
+/** The clicked edge and its two ends. */
+const edgeFocus = computed(() => {
+  const id = selectedEdge.value
+  if (id === undefined) return undefined
+  const edge = edgeTemplates.value.get(id)
+  if (!edge) return undefined
+  return { edgeId: id, nodeIds: new Set([edge.source, edge.target]) }
+})
+
+// The clicked edge goes when it leaves the map — a new level, a filter.
+watch(edgeTemplates, (templates) => {
+  if (selectedEdge.value !== undefined && !templates.has(selectedEdge.value)) selectedEdge.value = undefined
+})
 
 const dimmedNode = (id: string): boolean => {
   // Priority order. Hovering a dot is the most recent and shortest-lived action,
-  // so while the pointer rests on one, membership is what gets shown. Then
-  // search: while a filter is active it decides what is visible. Selection comes
-  // last, since it outlives both.
+  // so while the pointer rests on one, membership is what gets shown; a kind of
+  // connection pointed at in the legend comes next. Then a clicked edge, then
+  // search: while it is active it decides what stands out. Selection comes last,
+  // since it outlives all of them.
   if (highlightedNodeIds.value.has(id)) return false
   if (markerFocusActive.value) return !markerFocusIds.value.has(id)
-  if (filterState.active.value) return !matchedVisualIds.value.has(id)
+  const byType = linkTypeFocus.value
+  if (byType) return !byType.nodeIds.has(id)
+  const byEdge = edgeFocus.value
+  if (byEdge) return !byEdge.nodeIds.has(id)
+  if (filterState.highlighting.value) return !matchedVisualIds.value.has(id)
   if (selectionFocusActive.value) return !selectionFocusIds.value.has(id)
   return false
 }
 
 const dimmedEdgeIds = computed<ReadonlySet<string>>(() => {
   const edges = new Set<string>()
-  const links = displayedLinks.value
+  const links = drawnLinks.value
 
   if (markerFocusActive.value) {
     for (const link of links) {
@@ -1338,7 +1835,19 @@ const dimmedEdgeIds = computed<ReadonlySet<string>>(() => {
     return edges
   }
 
-  if (filterState.active.value) {
+  const byType = linkTypeFocus.value
+  if (byType) {
+    for (const link of links) if (!byType.edgeIds.has(link.id)) edges.add(link.id)
+    return edges
+  }
+
+  const byEdge = edgeFocus.value
+  if (byEdge) {
+    for (const link of links) if (link.id !== byEdge.edgeId) edges.add(link.id)
+    return edges
+  }
+
+  if (filterState.highlighting.value) {
     const matched = matchedVisualIds.value
     for (const link of links) {
       // A link dims only when both ends do: one matching end keeps it visible.
@@ -1356,6 +1865,124 @@ const dimmedEdgeIds = computed<ReadonlySet<string>>(() => {
 
   return edges
 })
+
+/**
+ * Edges that touch what is in focus: drawn at full strength and a little
+ * heavier, in their own colour — the selected node's links, the hovered kind,
+ * the pinned network's.
+ */
+const relatedEdgeIds = computed<ReadonlySet<string>>(() => {
+  const edges = new Set<string>()
+  const links = drawnLinks.value
+
+  if (markerFocusActive.value) {
+    for (const link of links) {
+      if (markerFocusIds.value.has(link.source) && markerFocusIds.value.has(link.target)) edges.add(link.id)
+    }
+    return edges
+  }
+  const byType = linkTypeFocus.value
+  if (byType) return byType.edgeIds
+  if (edgeFocus.value) return edges
+
+  const selected = new Set(Array.from(selection.value, resolveDisplay))
+  if (selected.size === 0) return edges
+  for (const link of links) {
+    if (selected.has(link.source) || selected.has(link.target)) edges.add(link.id)
+  }
+  return edges
+})
+
+/* ---------------------------------------------------------------- labels -- */
+
+/**
+ * Whether a node's label plate is drawn.
+ *
+ * `labelMinZoom` decides by zoom; whatever is selected, hovered, matched, on a
+ * traced path or under threat keeps its name regardless — those are the nodes
+ * someone is reading right now. A cluster's caption follows its level.
+ */
+function isLabelForced(id: string): boolean {
+  if (selectionState.isSelected(id) || hoveredNode.value === id) return true
+  if (threatDisplayIds.value.has(id) || highlightedNodeIds.value.has(id)) return true
+  if (filterState.highlighting.value && matchedVisualIds.value.has(id)) return true
+  return edgeFocus.value?.nodeIds.has(id) === true
+}
+
+/** Zoom from which a drawn node's label is wanted at all. */
+function labelThreshold(id: string): number {
+  const rule = props.labelMinZoom
+  if (rule === undefined) return 0
+  if (typeof rule === 'number') return rule
+  const entity = graph.value.entities.get(id)
+  return entity ? rule(entity as AssetEntity<E>) : 0
+}
+
+/** Rough width of a line of label text, in px: the face is set at 12px. */
+const LABEL_CHAR_PX = 6.6
+const LABEL_LINE_PX = 17
+const LABEL_PAD_PX = 10
+
+/**
+ * Labels that fit, placed greedily so none covers another or a circle.
+ *
+ * Worked out in screen px against what is mounted, once per frame of a zoom or
+ * pan — a few hundred rectangles in a grid. Only with `labelMinZoom`: without
+ * it every label is drawn, as before.
+ */
+const labelPlacement = computed<ReadonlySet<string> | undefined>(() => {
+  if (props.labelMinZoom === undefined) return undefined
+  const { x: vx, y: vy, zoom } = flowViewport.value
+  const area = freeArea()
+  const scale = props.nodeScaling === 'screen' ? 1 : zoom
+  const ids = virtualized.value ? virtualization.visible.value.nodeIds : [...nodeTemplates.value.keys()]
+
+  const candidates: LabelCandidate[] = []
+  const obstacles: LabelObstacle[] = []
+  for (const id of ids) {
+    if (!isVisible(id)) continue
+    const position = levels.positionOf(id)
+    if (!position) continue
+    const diameter = diameterOf(id)
+    const cx = (position.x + NODE_LABEL_WIDTH / 2) * zoom + vx
+    const cy = (position.y + diameter / 2) * zoom + vy
+    if (cx < -200 || cy < -200 || cx > area.width + 200 || cy > area.height + 200) continue
+    const radius = (diameter / 2) * scale
+    obstacles.push({ id, x: cx - radius, y: cy - radius, width: radius * 2, height: radius * 2 })
+
+    const cluster = levels.clusterById.value.get(id)
+    const forced = isLabelForced(id)
+    if (!cluster && !forced && zoom < labelThreshold(id)) continue
+    if (cluster && !cluster.showLabel) continue
+
+    const entity = graph.value.entities.get(id)
+    const lines = cluster
+      ? [cluster.label]
+      : [entity?.label ?? id, ...sublabelsOf(id).map((item) => item.text)]
+    const longest = lines.reduce((max, line) => Math.max(max, line.length), 0)
+    const width = (longest * LABEL_CHAR_PX + LABEL_PAD_PX) * scale
+    const height = (lines.length * LABEL_LINE_PX + 6) * scale
+    // Closer to the selection, and higher up the hierarchy, wins the space.
+    const related = selectionFocusIds.value.has(id) ? 10 : 0
+    const priority = cluster ? 70 : 60 - labelThreshold(id) * 10 + related
+    candidates.push({
+      id,
+      x: cx - width / 2,
+      y: cy + radius + NODE_LABEL_GAP * scale,
+      width,
+      height,
+      priority,
+      forced,
+    })
+  }
+  return placeLabels(candidates, obstacles)
+})
+
+function isLabelShown(id: string): boolean {
+  if (props.labelMinZoom === undefined) return true
+  if (isLabelForced(id)) return true
+  return labelPlacement.value?.has(id) ?? true
+}
 
 /* -------------------------------------------------------------- canvas LOD -- */
 
@@ -1384,7 +2011,7 @@ const lodRevision = computed(() => {
     infectedVisualIds.value,
     theme.value,
     props.themeConfig,
-    props.linkTypes,
+    activeLinkTypes.value,
   ]
 })
 
@@ -1485,6 +2112,140 @@ function paintLod(context: CanvasRenderingContext2D, token: (name: string) => st
   context.globalAlpha = 1
 }
 
+/* ------------------------------------------------------ clusters, markers -- */
+
+/** Search hits per cluster, for the badge on it. */
+const clusterMatchCounts = computed(() => {
+  const counts = new Map<string, number>()
+  if (!filterState.highlighting.value || levels.clusterById.value.size === 0) return counts
+  for (const id of filterState.matchedIds.value) {
+    const display = resolveDisplay(id)
+    if (levels.clusterById.value.has(display)) counts.set(display, (counts.get(display) ?? 0) + 1)
+  }
+  return counts
+})
+
+/**
+ * Arcs of a cluster's ring: the consumer's split, or members by status in the
+ * status colours — the part of a cluster that is down must show.
+ */
+function clusterRingOf(cluster: MapCluster): readonly ClusterRingSegment[] {
+  const members: AssetEntity[] = []
+  for (const id of cluster.entityIds) {
+    const entity = graph.value.entities.get(id)
+    if (entity) members.push(entity as AssetEntity)
+  }
+  if (props.clusterRing) return props.clusterRing(members, { view: view.value })
+
+  const counts = new Map<string, number>()
+  for (const member of members) {
+    const color = (member.status ? props.themeConfig?.statusColors?.[member.status] : undefined) ?? ''
+    counts.set(color, (counts.get(color) ?? 0) + 1)
+  }
+  return [...counts].map(([color, value]) => ({ value, color: color || 'var(--vam-cluster-ring-off)' }))
+}
+
+function toggleMarker(markerId: string): void {
+  selectedMarker.value = selectedMarker.value === markerId ? undefined : markerId
+}
+
+/** Markers that have members on the map right now, for the legend. */
+const visibleMarkers = computed(() => {
+  const scope = filteredProjection.value.entityIds
+  return markerState.resolved.value
+    .map((marker) => {
+      let count = 0
+      for (const id of markerState.membersOf(marker.id)) if (scope.has(id)) count += 1
+      return { marker, count }
+    })
+    .filter((entry) => entry.count > 0)
+})
+
+const pinnedMarker = computed(() => {
+  const id = selectedMarker.value
+  if (id === undefined) return undefined
+  return visibleMarkers.value.find((entry) => entry.marker.id === id) ?? undefined
+})
+
+/* ---------------------------------------------------------------- tooltip -- */
+
+const tooltip = shallowRef<{ kind: 'node' | 'edge' | 'marker'; id: string; x: number; y: number }>()
+
+function onHover(
+  target: { kind: 'node' | 'edge' | 'marker'; id: string } | undefined,
+  event?: MouseEvent,
+): void {
+  if (!target) {
+    hoveredNode.value = undefined
+    tooltip.value = undefined
+    return
+  }
+  if (target.kind === 'node') hoveredNode.value = target.id
+  if (!props.showTooltips) return
+  const bounds = canvasElement.value?.getBoundingClientRect()
+  const previous = tooltip.value
+  const x = event && bounds ? event.clientX - bounds.left : (previous?.x ?? 0)
+  const y = event && bounds ? event.clientY - bounds.top : (previous?.y ?? 0)
+  tooltip.value = { kind: target.kind, id: target.id, x, y }
+}
+
+/** Caption of a drawn node: an entity's label, a group's bucket, a cluster's name. */
+function captionOf(id: string): string {
+  const entity = graph.value.entities.get(id)
+  if (entity) return entity.label
+  const cluster = levels.clusterById.value.get(id)
+  if (cluster) return cluster.label
+  const group = collapseState.groupById.value.get(id)
+  return group?.bucket ?? id
+}
+
+/** What the tooltip describes, resolved from what the pointer is over. */
+const tooltipTarget = computed<MapTooltipTarget<E, L> | undefined>(() => {
+  const hovered = tooltip.value
+  if (!hovered) return undefined
+  if (hovered.kind === 'marker') {
+    const marker = markerState.resolved.value.find((candidate) => candidate.id === hovered.id)
+    if (!marker) return undefined
+    const entry = visibleMarkers.value.find((candidate) => candidate.marker.id === hovered.id)
+    return {
+      kind: 'marker',
+      id: hovered.id,
+      marker,
+      count: entry?.count ?? 0,
+      pinned: selectedMarker.value === hovered.id,
+    }
+  }
+  if (hovered.kind === 'edge') {
+    const link = (edgeTemplates.value.get(hovered.id)?.data as AssetEdgeData | undefined)?.link
+    if (!link) return undefined
+    return {
+      kind: 'edge',
+      id: hovered.id,
+      link: link as CollapsedLink<L>,
+      sourceLabel: captionOf(link.source),
+      targetLabel: captionOf(link.target),
+      count: isAggregatedLink(link) ? link.count : 1,
+    }
+  }
+  const entity = graph.value.entities.get(hovered.id)
+  if (entity) return { kind: 'node', id: hovered.id, entity: entity as AssetEntity<E> }
+  const cluster = levels.clusterById.value.get(hovered.id)
+  if (cluster) {
+    const members = cluster.entityIds
+      .map((id) => graph.value.entities.get(id))
+      .filter((member): member is NonNullable<typeof member> => member !== undefined) as AssetEntity<E>[]
+    return { kind: 'cluster', id: hovered.id, cluster, members }
+  }
+  const group = collapseState.groupById.value.get(hovered.id)
+  if (group) {
+    const members = group.memberIds
+      .map((id) => graph.value.entities.get(id))
+      .filter((member): member is NonNullable<typeof member> => member !== undefined) as AssetEntity<E>[]
+    return { kind: 'group', id: hovered.id, group, members }
+  }
+  return undefined
+})
+
 const context: MapContext = {
   t: (key, params) => t.value(key, params),
   graph,
@@ -1504,11 +2265,14 @@ const context: MapContext = {
   linkTypeOf: (type) => (type ? linkTypeById.value.get(type) : undefined),
   groupById: (groupId) => collapseState.groupById.value.get(groupId),
   entityById: (id) => graph.value.entities.get(id),
-  markersFor: markerState.markersFor,
+  markersFor: (id) => (view.value?.showMarkers === false ? [] : markerState.markersFor(id)),
   isMarkerDimmed: (markerId) => {
-    const hovered = markerState.hoveredMarker.value
-    return hovered !== undefined && hovered !== markerId
+    const active = markerState.activeMarker.value
+    return active !== undefined && active !== markerId
   },
+  activeMarker: markerState.activeMarker,
+  isMarkerSelected: (markerId) => selectedMarker.value === markerId,
+  onMarkerClick: toggleMarker,
   onMarkerEnter: markerState.onMarkerEnter,
   onMarkerLeave: markerState.onMarkerLeave,
   onMarkerFocus: markerState.onMarkerFocus,
@@ -1516,12 +2280,35 @@ const context: MapContext = {
   hasChildren: (id) => (graph.value.childrenOf.get(id)?.length ?? 0) > 0,
   isSubtreeCollapsed: (id) => collapseState.isSubtreeCollapsed(id),
   onToggleSubtree,
+  hiddenCountOf: (id) => descendantsOf(graph.value, id).length,
+  hidesThreat: (id) => threatHiddenIn.value.has(id),
+  diameterOf,
+  isLabelShown,
+  edgePath: computed(() => props.edgePath),
+  tooltips: computed(() => props.showTooltips),
+  kindLabelOf: (type) => props.themeConfig?.kindLabels?.[type] ?? type,
+  statusLabelOf: (status) => props.themeConfig?.statusLabels?.[status] ?? status,
   isSelected: (id) => selectionState.isSelected(id),
   isMatched: (id) => matchedVisualIds.value.has(id),
   isDimmed: dimmedNode,
   isHighlighted: (id) => highlightedNodeIds.value.has(id),
   isEdgeHighlighted: (edgeId) => highlightedEdgeIds.value.has(edgeId),
   isEdgeDimmed: (edgeId) => !highlightedEdgeIds.value.has(edgeId) && dimmedEdgeIds.value.has(edgeId),
+  isEdgeRelated: (edgeId) => relatedEdgeIds.value.has(edgeId),
+  isEdgeSelected: (edgeId) => selectedEdge.value === edgeId,
+  isEdgeThreat: (edgeId) => threatEdgeIds.value.has(edgeId),
+  isEdgeFaded: (edgeId) => fadedEdgeIds.value.has(edgeId),
+  isThreatened: (id) => threatDisplayIds.value.has(id),
+  isFaded: (id) => fadedDisplayIds.value.has(id),
+  isHovered: (id) => hoveredNode.value === id,
+  containsSelection: (id) => {
+    const cluster = levels.clusterById.value.get(id)
+    return cluster !== undefined && selection.value.some((selected) => resolveDisplay(selected) === id)
+  },
+  matchCountOf: (id) => clusterMatchCounts.value.get(id) ?? 0,
+  clusterRingOf,
+  onClusterClick,
+  onHover,
   isInfected: (id) => infectedVisualIds.value.has(id),
   isInfectionSource: (id) => infectionSourceIds.value.has(id),
   isEdgeInfected: (edgeId) => infectedEdgeIds.value.has(edgeId),
@@ -1549,7 +2336,115 @@ const isEmpty = computed(() => {
   return true
 })
 
+/* ----------------------------------------------------------------- camera -- */
+
+/** Height the toolbar takes at the top of the canvas, in px. */
+const TOOLBAR_SPACE = 48
+/** Room kept around a fitted picture, in px. */
+const FIT_PADDING = 40
+const ZOOM_STEP = 1.5
+const CAMERA_DURATION = 300
+
+const clampZoom = (zoom: number): number => Math.min(props.maxZoom, Math.max(props.minZoom, zoom))
+
+/** The part of the canvas no panel covers. */
+function freeArea(): {
+  left: number
+  right: number
+  top: number
+  bottom: number
+  width: number
+  height: number
+} {
+  const width = canvasSize.value.width > 0 ? canvasSize.value.width : 1280
+  const height = canvasSize.value.height > 0 ? canvasSize.value.height : 800
+  return {
+    left: insets.value.left,
+    right: insets.value.right,
+    top: props.showToolbar ? TOOLBAR_SPACE : 0,
+    bottom: insets.value.bottom,
+    width,
+    height,
+  }
+}
+
+/** A viewport putting `point` in the middle of the free area at `zoom`. */
+function centeredOn(point: XY, zoom: number): Viewport {
+  const area = freeArea()
+  const x = area.left + (area.width - area.left - area.right) / 2
+  const y = area.top + (area.height - area.top - area.bottom) / 2
+  return { x: x - point.x * zoom, y: y - point.y * zoom, zoom }
+}
+
+/** A viewport fitting `rect` into the free area, no closer than `maxZoom`. */
+function fitting(rect: Rect, maxZoom: number): Viewport {
+  const area = freeArea()
+  const width = Math.max(1, area.width - area.left - area.right - FIT_PADDING * 2)
+  const height = Math.max(1, area.height - area.top - area.bottom - FIT_PADDING * 2)
+  const zoom = clampZoom(
+    Math.min(width / Math.max(1, rect.width), height / Math.max(1, rect.height), maxZoom),
+  )
+  return centeredOn({ x: rect.x + rect.width / 2, y: rect.y + rect.height / 2 }, zoom)
+}
+
+/**
+ * Extent of the whole picture as laid out: every visible node, and the region
+ * outlines around them. Not the clusters — a fit must land on the same zoom
+ * whatever level happens to be on screen.
+ */
+function layoutBounds(): Rect | undefined {
+  let minX = Number.POSITIVE_INFINITY
+  let minY = Number.POSITIVE_INFINITY
+  let maxX = Number.NEGATIVE_INFINITY
+  let maxY = Number.NEGATIVE_INFINITY
+  const visible = visibleNodeIds.value
+  for (const id of collapseState.collapsed.value.nodeIds) {
+    if (visible && !visible.has(id)) continue
+    const position = layoutState.positionOf(id)
+    if (!position) continue
+    const size = sizeOf(id)
+    minX = Math.min(minX, position.x)
+    minY = Math.min(minY, position.y)
+    maxX = Math.max(maxX, position.x + size.width)
+    maxY = Math.max(maxY, position.y + size.height)
+  }
+  for (const shape of regionShapes.value) {
+    minX = Math.min(minX, shape.bounds.x)
+    minY = Math.min(minY, shape.bounds.y)
+    maxX = Math.max(maxX, shape.bounds.x + shape.bounds.width)
+    maxY = Math.max(maxY, shape.bounds.y + shape.bounds.height)
+  }
+  if (!Number.isFinite(minX)) return undefined
+  return { x: minX, y: minY, width: maxX - minX, height: maxY - minY }
+}
+
+/**
+ * Whether fits have to be worked out here rather than left to VueFlow: it knows
+ * nothing of the panels covering the canvas, the regions drawn behind it, or a
+ * detail level whose clusters are smaller than the picture they stand for.
+ */
+const customFit = computed(
+  () =>
+    levels.active.value ||
+    props.regions !== undefined ||
+    insets.value.left > 0 ||
+    insets.value.right > 0 ||
+    insets.value.bottom > 0,
+)
+
+/** Closest zoom a fit of the whole map may land on: at the last level, with levels. */
+function fitZoomCap(): number {
+  const list = props.detailLevels ?? []
+  if (list.length > 1) return (list[list.length - 2]?.minZoom ?? 1.2) * 0.95
+  return 1.2
+}
+
 async function fitView(): Promise<void> {
+  if (customFit.value) {
+    const bounds = layoutBounds()
+    if (bounds) await setViewport(fitting(bounds, fitZoomCap()), { duration: CAMERA_DURATION })
+    return
+  }
   if (!virtualized.value) {
     await flowFitView({ padding: 0.2 })
     return
@@ -1559,6 +2454,84 @@ async function fitView(): Promise<void> {
   const bounds = virtualization.bounds()
   if (bounds) await fitBounds(bounds, { padding: 0.2 })
 }
+
+/** Zooms by a factor around the middle of the free area. */
+async function zoomBy(factor: number): Promise<void> {
+  const { x, y, zoom } = flowViewport.value
+  const area = freeArea()
+  const sx = area.left + (area.width - area.left - area.right) / 2
+  const sy = area.top + (area.height - area.top - area.bottom) / 2
+  const point = { x: (sx - x) / zoom, y: (sy - y) / zoom }
+  await setViewport(centeredOn(point, clampZoom(zoom * factor)), { duration: 260 })
+}
+
+const zoomIn = (): Promise<void> => zoomBy(ZOOM_STEP)
+const zoomOut = (): Promise<void> => zoomBy(1 / ZOOM_STEP)
+
+/** Flies to a rung of the detail ladder, keeping the middle of the view where it is. */
+async function setDetailLevel(id: string): Promise<void> {
+  const list = props.detailLevels ?? []
+  const index = list.findIndex((level) => level.id === id)
+  if (index < 0) return
+  const target = levelTargetZoom(list, index)
+  if (target === 'fit') {
+    const bounds = layoutBounds()
+    const below = list[index - 1]
+    const cap = below ? below.minZoom * 0.95 : 1.2
+    if (bounds) await setViewport(fitting(bounds, cap), { duration: 420 })
+    return
+  }
+  const { x, y, zoom } = flowViewport.value
+  const area = freeArea()
+  const sx = area.left + (area.width - area.left - area.right) / 2
+  const sy = area.top + (area.height - area.top - area.bottom) / 2
+  await setViewport(centeredOn({ x: (sx - x) / zoom, y: (sy - y) / zoom }, clampZoom(target)), {
+    duration: 420,
+  })
+}
+
+/**
+ * Zooms in on a cluster: its members fill the view, and at least one rung of the
+ * ladder comes off — a click on a cluster must always open it up.
+ */
+async function zoomToCluster(cluster: MapCluster): Promise<void> {
+  let minX = Number.POSITIVE_INFINITY
+  let minY = Number.POSITIVE_INFINITY
+  let maxX = Number.NEGATIVE_INFINITY
+  let maxY = Number.NEGATIVE_INFINITY
+  for (const id of cluster.memberIds) {
+    const center = levels.centerOf(id)
+    if (!center) continue
+    minX = Math.min(minX, center.x)
+    minY = Math.min(minY, center.y)
+    maxX = Math.max(maxX, center.x)
+    maxY = Math.max(maxY, center.y)
+  }
+  if (!Number.isFinite(minX)) return
+  const rect = { x: minX - 120, y: minY - 100, width: maxX - minX + 240, height: maxY - minY + 240 }
+  const fit = fitting(rect, 1.15)
+  const list = props.detailLevels ?? []
+  const closer = list[levels.levelIndex.value - 1]
+  const zoom = clampZoom(Math.max(fit.zoom, closer ? closer.minZoom * 1.06 : fit.zoom))
+  await setViewport(centeredOn({ x: rect.x + rect.width / 2, y: rect.y + rect.height / 2 }, zoom), {
+    duration: 420,
+  })
+}
+
+// The level on screen leaves through `v-model:detailLevel`; a level set from
+// outside flies there. While a flight passes through the levels between, each
+// goes out and comes back as the current one, which the second watcher skips.
+watch(
+  () => levels.level.value?.id,
+  (id) => {
+    if (id !== undefined && detailLevelModel.value !== id) detailLevelModel.value = id
+  },
+  { immediate: true },
+)
+watch(detailLevelModel, (id) => {
+  if (id === undefined || id === levels.level.value?.id) return
+  void setDetailLevel(id)
+})
 
 let focusSequence = 0
 onScopeDispose(() => {
@@ -1576,7 +2549,7 @@ async function focus(id: EntityId, options?: FocusOptions): Promise<void> {
     if (
       sequence !== focusSequence ||
       !filteredProjection.value.entityIds.has(id) ||
-      !nodeTemplates.value.has(id)
+      !layoutState.positionOf(id)
     )
       return
   }
@@ -1585,11 +2558,118 @@ async function focus(id: EntityId, options?: FocusOptions): Promise<void> {
 
   if (options?.select !== false) selectionState.select(id)
 
+  // Folded into a cluster at this level, the node is not there to look at: the
+  // flight goes on down to the first rung where it stands as itself.
+  let zoom = options?.zoom ?? flowViewport.value.zoom
+  const list = props.detailLevels ?? []
+  if (list.length > 0 && levels.clusterOf(resolveVisual(id)) !== undefined) {
+    zoom = Math.max(zoom, (list[0]?.minZoom ?? 1) * 1.05)
+  }
+
   const size = sizeOf(id)
-  await setCenter(position.x + size.width / 2, position.y + size.height / 2, {
-    zoom: options?.zoom ?? flowViewport.value.zoom,
-    duration: options?.duration ?? 400,
-  })
+  const center = { x: position.x + size.width / 2, y: position.y + diameterOf(id) / 2 }
+  const duration = options?.duration ?? 400
+  if (customFit.value) {
+    await setViewport(centeredOn(center, clampZoom(zoom)), { duration })
+    return
+  }
+  await setCenter(center.x, center.y, { zoom, duration })
+}
+
+/* ----------------------------------------------------------------- search -- */
+
+/** Matches listed under the search box; `undefined` while there is no list to show. */
+const searchList = computed(() => {
+  const limit = props.searchResults
+  if (limit <= 0 || filterState.query.value.trim().length === 0) return undefined
+  const items: {
+    id: string
+    label: string
+    detail?: string
+    hint?: string
+    icon?: ReturnType<MapContext['iconFor']>
+  }[] = []
+  let total = 0
+  for (const id of filterState.matchedIds.value) {
+    total += 1
+    if (items.length >= limit) continue
+    const entity = graph.value.entities.get(id)
+    if (!entity) continue
+    const display = resolveDisplay(id)
+    const first = entity.sublabels?.[0]
+    items.push({
+      id,
+      label: entity.label,
+      ...(first !== undefined ? { detail: sublabelText(first) } : {}),
+      ...(display !== id ? { hint: t.value('search.inGroup', { label: captionOf(display) }) } : {}),
+      icon: props.themeConfig?.kindIcons?.[entity.type],
+    })
+  }
+  return { items, total }
+})
+
+/** A match picked from the list: select it, open it, fly there, unfolding whatever hides it. */
+function pickSearchResult(id: EntityId): void {
+  emit('search-pick', { id, entity: graph.value.entities.get(id) as AssetEntity<E> | undefined })
+  patchFilters({ query: '' })
+  selectedEdge.value = undefined
+  openDetail(id)
+  // With levels, a picked match is shown as itself among its neighbours: the
+  // flight lands on the closest rung, as a click on it in a list would expect.
+  const first = props.detailLevels?.[0]
+  const zoom = first ? Math.max(flowViewport.value.zoom, first.minZoom * 1.3) : undefined
+  void focus(id, { reveal: true, ...(zoom !== undefined ? { zoom } : {}) })
+}
+
+/* ----------------------------------------------------------------- legend -- */
+
+const legendMode = computed<'links' | 'markers' | false>(() => view.value?.legend ?? 'links')
+
+/**
+ * Kinds of connection on the map, in declaration order — every link the view
+ * and the filter leave, folded into a cluster or not: zooming out must not make
+ * fibre disappear from the legend just because it runs inside a data centre.
+ */
+const legendLinkTypes = computed(() => {
+  const used = new Set<string>()
+  for (const link of displayedLinks.value) for (const type of typesOf(link)) used.add(type)
+  return activeLinkTypes.value.filter((type) => used.has(type.id))
+})
+
+const legendItems = computed<readonly LegendItemDef[]>(
+  () => view.value?.legendItems ?? props.legendItems ?? [],
+)
+
+const legendTitle = computed(() => {
+  if (view.value?.legendTitle) return view.value.legendTitle
+  return legendMode.value === 'markers' ? t.value('legend.markers') : t.value('legend.label')
+})
+
+const legendCounts = computed(() =>
+  props.legendCount
+    ? { total: projection.value.entityIds.size, visible: filteredProjection.value.entityIds.size }
+    : undefined,
+)
+
+/** Unfolds every folded branch: the "expand all" in the legend. */
+function expandAllSubtrees(): void {
+  if (collapsedNodes.value.size === 0) return
+  collapsedNodes.value = new Set()
+}
+
+/** Folds or unfolds one branch. */
+function toggleSubtree(id: EntityId): boolean {
+  const entity = graph.value.entities.get(id)
+  const collapsedNow = collapseState.toggleSubtree(id)
+  if (collapsedNow) emit('node-collapse', { id, entity: entity as AssetEntity<E> | undefined })
+  else emit('node-expand', { id, entity: entity as AssetEntity<E> | undefined })
+  return collapsedNow
+}
+
+/** Tabs of a window for this entity: a list, or a list made for it. */
+function detailsTabsOf(entity: AssetEntity<E>): DetailsTabDef[] | false | undefined {
+  const tabs = props.detailsTabs
+  return typeof tabs === 'function' ? tabs(entity) : tabs
 }
 
 /**
@@ -1622,11 +2702,20 @@ defineExpose({
   getPositions,
   resetPositions,
   updateEntity,
+  zoomIn,
+  zoomOut,
+  setDetailLevel,
+  toggleSubtree,
+  expandAllSubtrees,
+  getClusters: (): readonly MapCluster[] => levels.result.value?.clusters ?? [],
 } satisfies AssetMapExposed<E, L>)
 </script>
 
 <template>
-  <div :class="['vam-root', `vam-theme-${theme}`]" @keydown="onRootKeydown">
+  <div
+    :class="['vam-root', `vam-theme-${theme}`, { 'vam-root--screen-nodes': nodeScaling === 'screen' }]"
+    @keydown="onRootKeydown"
+  >
     <div class="vam-body">
       <div
         ref="canvasElement"
@@ -1642,6 +2731,7 @@ defineExpose({
             <slot name="toolbar-left" />
 
             <FilterMenu
+              v-model:open="filtersOpen"
               :model-value="filters"
               :facets="filterState.facets.value"
               :groups="filterOptions?.groups"
@@ -1654,7 +2744,10 @@ defineExpose({
               <SearchInput
                 :model-value="filters.query"
                 :result-count="filterState.matchedIds.value.size"
+                :results="searchList?.items"
+                :total="searchList?.total"
                 @update:model-value="patchFilters({ query: $event })"
+                @pick="pickSearchResult"
               />
             </div>
 
@@ -1672,6 +2765,14 @@ defineExpose({
           </div>
         </div>
 
+        <!-- Under VueFlow's pane, which is transparent: the outlines read as the
+             ground the nodes stand on, and never take a click. -->
+        <RegionLayer
+          v-if="regionShapes.length > 0"
+          :regions="regionShapes"
+          :viewport="{ x: flowViewport.x, y: flowViewport.y, zoom: flowViewport.zoom }"
+        />
+
         <VueFlow
           :nodes="flowElements.nodes"
           :edges="flowElements.edges"
@@ -1682,10 +2783,11 @@ defineExpose({
           :nodes-connectable="editable"
           :connection-mode="ConnectionMode.Loose"
           :elements-selectable="false"
-          :min-zoom="0.1"
-          :max-zoom="2.5"
+          :min-zoom="minZoom"
+          :max-zoom="maxZoom"
           :default-viewport="viewport"
           @node-drag-stop="onNodeDragStop"
+          @move-start="tooltip = undefined"
           @node-mouse-enter="
             ({ node }) => {
               if (previewNeighborsOnHover) hoveredNode = node.id
@@ -1710,14 +2812,81 @@ defineExpose({
           :paint="paintLod"
         />
 
-        <MapLegend v-if="showLegend && linkTypes" :types="linkTypes" />
+        <MapLegend
+          v-if="showLegend && legendMode !== false"
+          :types="legendLinkTypes"
+          :mode="legendMode"
+          :title="legendTitle"
+          :items="legendItems"
+          :markers="visibleMarkers"
+          :selected-marker="selectedMarker"
+          :counts="legendCounts"
+          :collapsed-count="collapsedNodes.size"
+          @hover-type="hoveredLinkType = $event"
+          @hover-marker="
+            $event === undefined ? markerState.onMarkerLeave() : markerState.onMarkerFocus($event)
+          "
+          @toggle-marker="toggleMarker"
+          @expand-all="expandAllSubtrees"
+        />
 
-        <MiniMap
-          v-if="showMinimap"
-          :nodes="minimapNodes"
-          :viewport="{ x: flowViewport.x, y: flowViewport.y, zoom: flowViewport.zoom }"
-          :canvas="{ width: canvasSize.width, height: canvasSize.height }"
-          @move="focusPoint"
+        <!-- Bottom-right, side by side: the overview, the detail ladder, zoom. A
+             docked window pushes the row left instead of covering it. -->
+        <div
+          v-if="showMinimap || showZoomControls || (showDetailLadder && levels.active.value)"
+          class="vam-corner"
+        >
+          <MiniMap
+            v-if="showMinimap"
+            class="vam-corner__minimap"
+            :class="{ 'vam-corner__minimap--hidden': insets.right > 0 }"
+            :nodes="minimapNodes"
+            :regions="regionShapes"
+            :viewport="{ x: flowViewport.x, y: flowViewport.y, zoom: flowViewport.zoom }"
+            :canvas="{ width: canvasSize.width, height: canvasSize.height }"
+            @move="focusPoint"
+          />
+          <DetailLadder
+            v-if="showDetailLadder && levels.active.value"
+            :levels="detailLevels ?? []"
+            :current="levels.levelIndex.value"
+            @select="setDetailLevel"
+          />
+          <ZoomControls v-if="showZoomControls" @zoom-in="zoomIn" @zoom-out="zoomOut" @fit="fitView" />
+        </div>
+
+        <!-- Top centre, under the toolbar: the pinned network, then whatever the
+             application puts there. Centred on the free part of the canvas. -->
+        <div v-if="pinnedMarker || slots['top-center']" class="vam-top-center">
+          <MapPill
+            v-if="pinnedMarker"
+            closable
+            :close-label="t('marker.clear')"
+            @close="selectedMarker = undefined"
+          >
+            <span class="vam-top-center__dot" :style="{ backgroundColor: pinnedMarker.marker.color }" />
+            <span class="vam-top-center__text">
+              <b>{{ pinnedMarker.marker.label }}</b>
+              <template v-if="pinnedMarker.marker.description">
+                · {{ pinnedMarker.marker.description }}
+              </template>
+              · {{ t('marker.count', { count: pinnedMarker.count }) }}
+            </span>
+          </MapPill>
+          <slot name="top-center" />
+        </div>
+
+        <div v-if="slots.bottom" ref="bottomBar" class="vam-bottom">
+          <slot name="bottom" />
+        </div>
+
+        <MapTooltip
+          v-if="showTooltips && tooltip && tooltipTarget"
+          :target="tooltipTarget"
+          :x="tooltip.x"
+          :y="tooltip.y"
+          :width="canvasSize.width"
+          :height="canvasSize.height"
         />
 
         <div v-if="loading" class="vam-overlay" role="status">
@@ -1739,10 +2908,11 @@ defineExpose({
           :style="{ zIndex: 20 + index }"
           :title="detailsTitleOf(entity)"
           :show-heading="showDetailsHeading"
-          :tabs="detailsTabs"
+          :tabs="detailsTabsOf(entity)"
           :fields="entityFields"
           @close="closeDetail(entity.id)"
           @save="onEntitySave($event as AssetEntity<E>)"
+          @dock-change="onDockChange(`entity:${entity.id}`, $event)"
         />
 
         <!-- Connection windows are offset past the entity ones, so opening a
@@ -1757,6 +2927,7 @@ defineExpose({
           :is-new="link.id === pendingLinkId"
           @close="closeLink(link.id)"
           @save="onLinkSave($event as AssetLink<L>)"
+          @dock-change="onDockChange(`link:${link.id}`, $event)"
         />
 
         <!-- Consumer windows, above the details windows. The wrapper does not
@@ -1901,6 +3072,97 @@ defineExpose({
 
 .vam-windows > * {
   pointer-events: auto;
+}
+
+/* Bottom-right row: overview, ladder, zoom. Bottom-aligned, so controls of
+   different heights sit on one line. */
+.vam-corner {
+  position: absolute;
+  z-index: 10;
+  right: calc(var(--vam-space-3) + var(--vam-inset-right));
+  bottom: calc(var(--vam-space-3) + var(--vam-inset-bottom));
+  display: flex;
+  align-items: flex-end;
+  gap: var(--vam-space-2);
+  pointer-events: none;
+  transition:
+    right var(--vam-transition),
+    bottom var(--vam-transition);
+}
+
+.vam-corner > * {
+  pointer-events: auto;
+}
+
+/* A docked window takes the right side; the overview gives way rather than
+   squeezing between it and the canvas. */
+.vam-corner__minimap--hidden {
+  display: none;
+}
+
+.vam-top-center {
+  position: absolute;
+  z-index: 12;
+  top: calc(var(--vam-space-3) + var(--vam-toolbar-height) + var(--vam-space-2));
+  left: calc(var(--vam-inset-left) + (100% - var(--vam-inset-left) - var(--vam-inset-right)) / 2);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--vam-space-2);
+  max-width: calc(100% - var(--vam-inset-left) - var(--vam-inset-right) - var(--vam-space-5));
+  transform: translateX(-50%);
+  pointer-events: none;
+}
+
+.vam-top-center > * {
+  pointer-events: auto;
+}
+
+.vam-top-center__dot {
+  flex: 0 0 auto;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+}
+
+.vam-top-center__text {
+  overflow: hidden;
+  color: var(--vam-fg-subtle);
+  text-overflow: ellipsis;
+}
+
+.vam-top-center__text b {
+  color: var(--vam-fg);
+  font-weight: var(--vam-font-weight-bold);
+}
+
+/* A bar along the bottom — a timeline. The legend and the corner row move up
+   by its height. */
+.vam-bottom {
+  position: absolute;
+  z-index: 15;
+  right: var(--vam-space-3);
+  bottom: var(--vam-space-3);
+  left: var(--vam-space-3);
+}
+
+/*
+ * Screen-sized nodes: the canvas zooms, the things on it keep their size. The
+ * node scales round the centre of its circle — the box is exactly the circle's
+ * height and centred on it — so the handles, and the edges on them, stay put.
+ * `scale` rather than `transform`, so it composes with the entry animation.
+ */
+.vam-root--screen-nodes .vam-node {
+  scale: var(--vam-node-scale, 1);
+}
+
+.vam-root--screen-nodes {
+  --vam-node-plate-max-width: 200px;
+}
+
+.vam-root--screen-nodes .vam-edge,
+.vam-root--screen-nodes .vam-edge__hit {
+  vector-effect: non-scaling-stroke;
 }
 
 /* VueFlow wraps every node in an element of its own; strip its borders. */

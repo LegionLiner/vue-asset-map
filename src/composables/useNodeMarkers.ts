@@ -9,8 +9,14 @@ export interface UseNodeMarkersReturn {
   markersFor: (id: EntityId) => readonly ResolvedNodeMarker[]
   /** Marker currently hovered, once the delay has elapsed. */
   hoveredMarker: Ref<string | undefined>
-  /** Entities carrying the hovered marker; empty while nothing is hovered. */
+  /** The marker in effect: the hovered one, else the pinned one. */
+  activeMarker: ComputedRef<string | undefined>
+  /** Entities carrying the active marker; empty while there is none. */
   memberIds: ComputedRef<ReadonlySet<EntityId>>
+  /** Every declared marker, colours resolved, in declaration order. */
+  resolved: ComputedRef<readonly ResolvedNodeMarker[]>
+  /** Entities carrying a marker. */
+  membersOf: (markerId: string) => ReadonlySet<EntityId>
   /** Pointer entered a dot: highlighting starts after the delay. */
   onMarkerEnter: (markerId: string) => void
   /** Pointer left: cancels both the pending delay and active highlighting. */
@@ -20,6 +26,8 @@ export interface UseNodeMarkersReturn {
 }
 
 const DEFAULT_HOVER_DELAY_MS = 500
+
+const NO_MEMBERS: ReadonlySet<EntityId> = new Set()
 
 /** Colors are handed out by declaration order and wrap around when exhausted. */
 const PALETTE = ['var(--vam-marker-1)', 'var(--vam-marker-2)', 'var(--vam-marker-3)'] as const
@@ -38,6 +46,8 @@ export function useNodeMarkers<E, L>(
   graph: Ref<AssetGraph<E, L>> | ComputedRef<AssetGraph<E, L>>,
   markers: Ref<NodeMarkerDef[] | undefined>,
   hoverDelay: Ref<number | undefined>,
+  /** A marker pinned from outside: lit whenever nothing is hovered. */
+  selected?: Ref<string | undefined>,
 ): UseNodeMarkersReturn {
   // Palette index depends on declaration order alone, so a marker keeps its
   // color no matter which nodes carry it.
@@ -48,6 +58,7 @@ export function useNodeMarkers<E, L>(
       // cannot see.
       color: marker.color ?? (PALETTE[index % PALETTE.length] as string),
       label: marker.label ?? marker.id,
+      ...(marker.description !== undefined ? { description: marker.description } : {}),
     })),
   )
 
@@ -96,15 +107,32 @@ export function useNodeMarkers<E, L>(
 
   const hoveredMarker = ref<string | undefined>(undefined)
 
-  const memberIds = computed<ReadonlySet<EntityId>>(() => {
-    const markerId = hoveredMarker.value
-    if (markerId === undefined) return new Set()
+  // Hover wins over the pin: pointing at another network while one is pinned
+  // previews it, and leaving falls back to the pinned one.
+  const activeMarker = computed(() => hoveredMarker.value ?? selected?.value)
 
-    const members = new Set<EntityId>()
+  /** Marker → its members, built once per data change. */
+  const byMarker = computed(() => {
+    const index = new Map<string, Set<EntityId>>()
     for (const [entityId, own] of byEntity.value) {
-      if (own.some((marker) => marker.id === markerId)) members.add(entityId)
+      for (const marker of own) {
+        let members = index.get(marker.id)
+        if (!members) {
+          members = new Set()
+          index.set(marker.id, members)
+        }
+        members.add(entityId)
+      }
     }
-    return members
+    return index
+  })
+
+  const membersOf = (markerId: string): ReadonlySet<EntityId> => byMarker.value.get(markerId) ?? NO_MEMBERS
+
+  const memberIds = computed<ReadonlySet<EntityId>>(() => {
+    const markerId = activeMarker.value
+    if (markerId === undefined) return NO_MEMBERS
+    return membersOf(markerId)
   })
 
   let timer: ReturnType<typeof setTimeout> | undefined
@@ -144,7 +172,10 @@ export function useNodeMarkers<E, L>(
   return {
     markersFor: (id) => byEntity.value.get(id) ?? [],
     hoveredMarker,
+    activeMarker,
     memberIds,
+    resolved,
+    membersOf,
     onMarkerEnter,
     onMarkerLeave,
     onMarkerFocus,

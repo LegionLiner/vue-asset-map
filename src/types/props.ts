@@ -1,10 +1,11 @@
 import type { Component } from 'vue'
-import type { Badge, EntityId, AssetEntity, XY } from './entity'
+import type { Badge, EntityId, AssetEntity, Sublabel, XY } from './entity'
 import type { AssetLink } from './link'
-import type { AssetView, ProjectionResult } from './view'
-import type { CollapsedGroup, CollapseRule } from './collapse'
+import type { AssetView, LegendItemDef, ProjectionResult } from './view'
+import type { CollapsedGroup, CollapsedLink, CollapseRule } from './collapse'
 import type { AssetGraph } from './graph'
-import type { NodeMarkerDef } from './marker'
+import type { NodeMarkerDef, ResolvedNodeMarker } from './marker'
+import type { ClusterRingFn, DetailLevel, MapCluster, RegionOptions } from './cluster'
 import type { FilterOptions, FilterState } from './filter'
 import type { FieldDef } from './field'
 import type { LinkTypeDef } from './linkType'
@@ -70,7 +71,26 @@ export interface Viewport extends XY {
 export interface DetailsTabDef {
   id: string
   label: string
+  /** A count shown next to the label: how many links, how many files. */
+  count?: number
 }
+
+/** What the tooltip is describing; the `tooltip` slot receives it as `target`. */
+export type MapTooltipTarget<E = unknown, L = unknown> =
+  | { kind: 'node'; id: string; entity: AssetEntity<E> }
+  | { kind: 'group'; id: string; group: CollapsedGroup; members: readonly AssetEntity<E>[] }
+  | { kind: 'cluster'; id: string; cluster: MapCluster; members: readonly AssetEntity<E>[] }
+  | {
+      kind: 'edge'
+      id: string
+      link: CollapsedLink<L>
+      /** Captions of the two ends, as drawn: an entity label or a cluster's. */
+      sourceLabel: string
+      targetLabel: string
+      /** How many original links the edge stands for. */
+      count: number
+    }
+  | { kind: 'marker'; id: string; marker: ResolvedNodeMarker; count: number; pinned: boolean }
 
 /**
  * Every input of `<AssetMap>`.
@@ -184,9 +204,12 @@ export interface AssetMapProps<E = unknown, L = unknown> {
    * custom array replaces them; the active id reaches the `#details` slot as its
    * `tab` prop, and the first entry is the one open at first.
    *
+   * A function receives the entity, for tabs that carry a count of their own —
+   * "Links 17", "Files 1".
+   *
    * @default the built-in tabs
    */
-  detailsTabs?: DetailsTabDef[] | false
+  detailsTabs?: DetailsTabDef[] | false | ((entity: AssetEntity<E>) => DetailsTabDef[] | false)
 
   /**
    * Show a menu on right-click, over nodes and over edges.
@@ -376,6 +399,137 @@ export interface AssetMapProps<E = unknown, L = unknown> {
    * @default false
    */
   autoFitView?: boolean
+
+  /* ------------------------------------------------------ detail levels -- */
+
+  /**
+   * The detail ladder: which nodes fold into clusters at which zoom.
+   *
+   * Listed closest first. Zooming out walks down the list, folding nodes into
+   * groups and groups into segments; zooming in hands them back. Nothing moves —
+   * a cluster stands where its members are — so the layout is computed once and
+   * zoom only changes how much of it is gathered up.
+   *
+   * While levels are set they replace the LOD: nodes are never simplified and
+   * the canvas of dots is not used, since clusters already keep the number of
+   * things on screen low when zoomed out.
+   */
+  detailLevels?: DetailLevel[]
+  /**
+   * Show the ladder control, bottom-right, while `detailLevels` are set.
+   *
+   * @default true
+   */
+  showDetailLadder?: boolean
+  /** How a cluster's ring is split; by member status when omitted. */
+  clusterRing?: ClusterRingFn
+
+  /**
+   * Outline regions — an office, a data centre — as soft shapes behind their
+   * nodes. Shapes follow the nodes as they are dragged, and the overview map
+   * draws them too.
+   */
+  regions?: RegionOptions
+
+  /**
+   * Entities under threat: drawn in the danger colour with a pulse, their
+   * connections dashed red, and never folded into a cluster — a threat must not
+   * disappear into a count.
+   */
+  threatened?: EntityId[]
+  /**
+   * Entities drawn faded: present in the data, but not the point right now —
+   * not yet existing at the moment a history view shows, say.
+   */
+  faded?: EntityId[]
+
+  /**
+   * Circle diameter of a node, in px.
+   *
+   * @default 60 for root entities, 36 for the rest
+   */
+  nodeSize?: (entity: AssetEntity<E>) => number
+  /**
+   * Zoom from which a node's label plate is drawn.
+   *
+   * A map of hundreds of hosts zoomed out is unreadable with every name on it;
+   * hubs can keep their names longer than leaves. Whatever the zoom, the label
+   * of a selected, hovered, matched or threatened node is shown.
+   *
+   * @default every label is shown until `lodThreshold`
+   */
+  labelMinZoom?: number | ((entity: AssetEntity<E>) => number)
+  /**
+   * Edge geometry: a curve between the bottom of one node and the top of the
+   * next, or a straight line from centre to centre.
+   *
+   * @default 'bezier'
+   */
+  edgePath?: 'bezier' | 'straight'
+  /**
+   * How nodes react to zoom.
+   *
+   * `'zoom'` scales them with the canvas, as a drawing would. `'screen'` keeps
+   * circles, labels and line widths the same size on screen at any zoom —
+   * positions still spread and gather, the things at them do not. A map with
+   * detail levels reads best this way: zoomed out, the clusters stay legible.
+   *
+   * @default 'zoom'
+   */
+  nodeScaling?: 'zoom' | 'screen'
+
+  /**
+   * What the search box does to the map.
+   *
+   * `'filter'` hides what does not match, keeping neighbours for context.
+   * `'highlight'` leaves the map as it is and dims everything but the matches —
+   * the facets in the filter panel still hide.
+   *
+   * @default 'filter'
+   */
+  searchMode?: 'filter' | 'highlight'
+  /**
+   * Show a list of matches under the search box, up to this many. Picking one
+   * selects the node and flies to it, unfolding whatever hides it. `0` shows no
+   * list.
+   *
+   * @default 0
+   */
+  searchResults?: number
+
+  /**
+   * Zoom buttons — in, out, fit — bottom-right.
+   *
+   * @default false
+   */
+  showZoomControls?: boolean
+  /**
+   * Describe what is under the pointer: a node, a cluster, a connection or a
+   * marker. Replace the contents through `#tooltip`.
+   *
+   * @default false
+   */
+  showTooltips?: boolean
+  /**
+   * Extra legend entries — states, marks — after the kinds of connection. A
+   * view's own `legendItems` replace these while it is open.
+   */
+  legendItems?: LegendItemDef[]
+  /**
+   * Show how many nodes the map holds at the end of the legend, and how many of
+   * them a filter left.
+   *
+   * @default true
+   */
+  legendCount?: boolean
+
+  /**
+   * Zoom limits.
+   *
+   * @default 0.1 and 2.5
+   */
+  minZoom?: number
+  maxZoom?: number
 }
 
 /** Two-way bindings. Without a `v-model` the component owns the state itself. */
@@ -393,6 +547,13 @@ export interface AssetMapModels {
    * data changing underneath it.
    */
   positions?: Record<EntityId, XY>
+  /**
+   * Id of the detail level on screen. Follows the zoom; setting it flies to
+   * that level.
+   */
+  detailLevel?: string
+  /** Marker pinned from its dot or the legend: its members stay lit until it is cleared. */
+  selectedMarker?: string
 }
 
 /**
@@ -481,6 +642,8 @@ export interface NodeSlotProps<E = unknown> {
    * already narrowed by the view and by `maxSublabels`.
    */
   sublabels?: readonly string[]
+  /** The same lines with their colours and markers, for the `node-label` slot. */
+  sublabelItems?: readonly Sublabel[]
   /** Set for the `node-status` slot only: `entity.status` and its resolved color. */
   status?: string
   statusColor?: string
@@ -516,6 +679,25 @@ export interface DetailsTabsSlotProps<E = unknown> {
   /** Id of the open tab; this is what the `#details` slot receives as `tab`. */
   active: string
   select: (id: string) => void
+}
+
+/** Parameters of the `details-footer` slot: a row of actions under the body. */
+export interface DetailsFooterSlotProps<E = unknown> {
+  entity: AssetEntity<E>
+  close: () => void
+  /** `true` while the window shows its edit form. */
+  editing: boolean
+  /** Whether there is anything to edit: `editable` plus fields. */
+  canEdit: boolean
+  /** Turns the body into the edit form — what the built-in Edit button does. */
+  startEdit: () => void
+  save: () => void
+  cancel: () => void
+}
+
+/** Parameters of the `tooltip` slot. */
+export interface TooltipSlotProps<E = unknown, L = unknown> {
+  target: MapTooltipTarget<E, L>
 }
 
 /** Parameters of the `edge-label` slot; `count` is `1` unless `aggregated`. */
@@ -557,6 +739,23 @@ export type AssetMapSlots<E = unknown, L = unknown> = {
   'details-edit'?(props: EditSlotProps<AssetEntity<E>>): unknown
   /** The edit form of a connection window. */
   'link-edit'?(props: EditSlotProps<AssetLink<L>>): unknown
+  /**
+   * A row of actions pinned under a details window's body, replacing the
+   * built-in Edit and Save buttons.
+   */
+  'details-footer'?(props: DetailsFooterSlotProps<E>): unknown
+  /** Contents of the tooltip, replacing the package's own. */
+  tooltip?(props: TooltipSlotProps<E, L>): unknown
+  /**
+   * Pills at the top centre of the canvas, under the toolbar: a "viewing the
+   * past" notice, say. Build them out of the exported `<MapPill>`.
+   */
+  'top-center'?(props: EmptySlotProps): unknown
+  /**
+   * A bar along the bottom of the canvas — a timeline. The legend and the
+   * corner controls move up to stay clear of it.
+   */
+  bottom?(props: EmptySlotProps): unknown
 } & {
   [type: `node-${string}`]: ((props: NodeSlotProps<E>) => unknown) | undefined
 }
@@ -609,4 +808,19 @@ export interface AssetMapExposed<E = unknown, L = unknown> {
    * until `entities` changes. Returns whether it was applied.
    */
   updateEntity: (entity: AssetEntity<E>) => boolean
+  /** Zooms in by a step, around the middle of the free part of the canvas. */
+  zoomIn: () => Promise<void>
+  /** Zooms out by a step. */
+  zoomOut: () => Promise<void>
+  /** Flies to a detail level by id; does nothing without `detailLevels`. */
+  setDetailLevel: (id: string) => Promise<void>
+  /**
+   * Folds or unfolds a node's branch — the button on the node itself.
+   * Returns whether the branch is folded now.
+   */
+  toggleSubtree: (id: EntityId) => boolean
+  /** Unfolds every folded branch. */
+  expandAllSubtrees: () => void
+  /** Clusters on screen at the current detail level. */
+  getClusters: () => readonly MapCluster[]
 }

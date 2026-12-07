@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue'
+import { computed, nextTick, onMounted, ref, watch } from 'vue'
 import { useDraggableWindow } from '../composables/useDraggableWindow'
 import { useTranslate } from '../composables/useTranslate'
 import { IconClose, IconCollapseWindow, IconDragHandle } from './icons/index'
@@ -63,6 +63,12 @@ const props = withDefaults(
 const emit = defineEmits<{
   close: []
   'collapse-change': [collapsed: boolean]
+  /**
+   * Whether the window stands where it opened, unfolded — docked — and how wide
+   * it is. A map moves its corner controls clear of a docked window; one that
+   * was dragged away or folded to its bar covers nothing worth moving for.
+   */
+  'dock-change': [state: { docked: boolean; width: number }]
 }>()
 
 defineSlots<{
@@ -73,9 +79,26 @@ defineSlots<{
 }>()
 
 const t = useTranslate()
-const { style, dragging, onPointerDown, reset } = useDraggableWindow(props.offset)
+const { style, dragging, position, onPointerDown, reset } = useDraggableWindow(props.offset)
 
 const collapsed = ref(false)
+const root = ref<HTMLElement>()
+
+/** Still where it opened: no drag has moved it off its starting offset. */
+const atHome = computed(() => {
+  const start = props.offset ?? { x: 0, y: 0 }
+  return position.value.x === start.x && position.value.y === start.y
+})
+
+function reportDock(): void {
+  emit('dock-change', { docked: atHome.value && !collapsed.value, width: root.value?.offsetWidth ?? 0 })
+}
+
+onMounted(() => void nextTick(reportDock))
+watch([collapsed, dragging], () => {
+  // Mid-drag the answer changes every frame; once the drag ends is enough.
+  if (!dragging.value) void nextTick(reportDock)
+})
 
 const hasBody = computed(() => !props.headerOnly && !collapsed.value)
 
@@ -99,11 +122,13 @@ defineExpose({
 
 <template>
   <aside
+    ref="root"
     class="vam-window"
     :class="{
       'vam-window--collapsed': collapsed,
       'vam-window--dragging': dragging,
       'vam-window--header-only': headerOnly,
+      'vam-window--moved': !atHome,
     }"
     :style="style"
   >
@@ -181,7 +206,8 @@ defineExpose({
   align-items: center;
   gap: var(--vam-space-2);
   min-height: var(--vam-window-header-height);
-  padding: var(--vam-space-1);
+  padding: 2px var(--vam-space-1);
+  box-sizing: border-box;
   border-radius: var(--vam-window-radius) var(--vam-window-radius) 0 0;
   background: var(--vam-surface-sunken);
   cursor: grab;
@@ -199,6 +225,17 @@ defineExpose({
 .vam-window--collapsed .vam-window__header,
 .vam-window--header-only .vam-window__header {
   border-radius: var(--vam-window-radius);
+}
+
+/* Folded, a window is a chip: tall enough to aim at, its caption readable at
+   the size of the buttons around it. */
+.vam-window--collapsed .vam-window__header {
+  min-height: 34px;
+  padding: 0 var(--vam-space-2);
+}
+
+.vam-window--collapsed .vam-window__caption {
+  font-size: var(--vam-font-size);
 }
 
 .vam-window__grip {

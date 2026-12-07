@@ -44,6 +44,9 @@ Interactive infrastructure asset map for Vue 3, built on Vue Flow.
 - **Built for large maps.** Past a few hundred nodes the map culls to the viewport with a spatial index of its own,
   draws dots on a canvas when zoomed out, opens big groups a page at a time and lays out again only when the structure
   changes. `updateEntity` edits one record without a new array.
+- **Detail levels and regions.** Zoomed out, nodes gather into clusters of groups and segments and return to their
+  places as you zoom in; regions get a soft outline, and assets under threat never fold away. Nodes can keep their
+  size on screen at any zoom, with labels placed without overlap. See the "Network map" guide.
 - **Framework-free core.** `vue-asset-map/core` imports neither Vue nor Vue Flow, so projections, filtering and blast
   radius can be computed on the server.
 
@@ -145,12 +148,18 @@ The ones reached for most often; the full list is in the
 | `showLegend`        | `boolean`                         | `false`        | Connection legend, bottom-left.                           |
 | `showContextMenu`   | `boolean`                         | `false`        | Menu on right-click, over nodes and edges.                |
 | `editable`          | `boolean`                         | `false`        | Edit button, delete items, link drawing.                  |
-| `detailsMode`       | `'replace'                        | 'stack'`       | `'replace'`                                               | What a plain click does to the open windows. |
+| `detailsMode`       | `'replace' \| 'stack'`            | `'replace'`    | What a plain click does to the open windows.              |
 | `locale`            | `string \| PartialLocaleMessages` | `ru`           | Locale code, or a dictionary of overrides.                |
 | `autoFitView`       | `boolean`                         | `false`        | Fit the canvas to its content after every layout.         |
+| `detailLevels`      | `DetailLevel[]`                   | —              | A ladder of clusters by zoom.                             |
+| `regions`           | `RegionOptions`                   | —              | Region outlines under the nodes.                          |
+| `threatened`        | `EntityId[]`                      | —              | Assets under threat: in red, never folded.                |
+| `nodeScaling`       | `'zoom'` or `'screen'`            | `'zoom'`       | `'screen'` keeps nodes one size on screen.                |
+| `searchMode`        | `'filter'` or `'highlight'`       | `'filter'`     | Search hides, or highlights.                              |
+| `showZoomControls`  | `boolean`                         | `false`        | Zoom buttons, bottom-right.                               |
 
 Two-way bindings: `view`, `selection`, `expanded`, `filters`, `viewport`, `positions`, `openDetails`, `openLinks`,
-`collapsedNodes`, `openFilterGroups`. Each works without a `v-model` too — the component then owns that state itself.
+`collapsedNodes`, `openFilterGroups`, `detailLevel`, `selectedMarker`. Each works without a `v-model` too — the component then owns that state itself.
 
 ## Events
 
@@ -165,15 +174,18 @@ Two-way bindings: `view`, `selection`, `expanded`, `filters`, `viewport`, `posit
 
 ## Slots
 
-| Slot                             | Props                            | Purpose                                   |
-| -------------------------------- | -------------------------------- | ----------------------------------------- |
-| `details`                        | `{ entity, close, tab }`         | Body of a details window.                 |
-| `details-title` / `details-tabs` | `{ entity, … }`                  | Caption and tab strip of the window.      |
-| `node-{type}`                    | `{ entity, nodeId, simplified }` | Replaces the contents of a node circle.   |
-| `node-label` / `node-status`     | `{ entity, nodeId, simplified }` | Replaces the label plate or status dot.   |
-| `toolbar-left` / `toolbar-right` | —                                | Your own controls in the map header.      |
-| `windows`                        | —                                | Custom floating windows above the canvas. |
-| `edge-label`                     | `{ link, aggregated, count }`    | Replaces an edge label.                   |
+| Slot                             | Props                             | Purpose                                   |
+| -------------------------------- | --------------------------------- | ----------------------------------------- |
+| `details`                        | `{ entity, close, tab }`          | Body of a details window.                 |
+| `details-title` / `details-tabs` | `{ entity, … }`                   | Caption and tab strip of the window.      |
+| `node-{type}`                    | `{ entity, nodeId, simplified }`  | Replaces the contents of a node circle.   |
+| `node-label` / `node-status`     | `{ entity, nodeId, simplified }`  | Replaces the label plate or status dot.   |
+| `toolbar-left` / `toolbar-right` | —                                 | Your own controls in the map header.      |
+| `windows`                        | —                                 | Custom floating windows above the canvas. |
+| `edge-label`                     | `{ link, aggregated, count }`     | Replaces an edge label.                   |
+| `details-footer`                 | `{ entity, close, startEdit, … }` | A row of actions under a window.          |
+| `tooltip`                        | `{ target }`                      | Your own hover tooltip.                   |
+| `top-center` / `bottom`          | —                                 | Pills on top, a bar below (timeline).     |
 
 ## Requirements
 

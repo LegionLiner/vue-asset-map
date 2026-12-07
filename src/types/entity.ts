@@ -16,6 +16,22 @@ export interface Badge {
 }
 
 /**
+ * A line under a node's label that carries more than text.
+ *
+ * In a view about addresses, each address belongs to a network, and the eye
+ * looks for its colour before it reads the digits. `marker` ties the line to a
+ * membership marker: while that marker is hovered or pinned, the lines of other
+ * markers step back.
+ */
+export interface Sublabel {
+  text: string
+  /** CSS colour or a `var(--vam-*)` reference. */
+  color?: string
+  /** Id of the `NodeMarkerDef` this line belongs to. */
+  marker?: string
+}
+
+/**
  * One node of the map. The library treats every field except `id` as
  * presentation data and never writes to it — entities passed in as props are
  * read-only.
@@ -30,8 +46,8 @@ export interface AssetEntity<M = unknown> {
    */
   type: string
   label: string
-  /** Extra lines under the label: IP, domain, FQDN. */
-  sublabels?: string[]
+  /** Extra lines under the label: IP, domain, FQDN — plain text or coloured lines. */
+  sublabels?: (string | Sublabel)[]
   /** State indicator, mapped to a color through `themeConfig.statusColors`. */
   status?: string
   badges?: Badge[]

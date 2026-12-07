@@ -37,7 +37,11 @@ const props = defineProps<{
 
 const t = useTranslate()
 
-const open = ref(false)
+/**
+ * Whether the panel is open. A model, so the map can move what sits along the
+ * left edge out from under it.
+ */
+const open = defineModel<boolean>('open', { default: false })
 const query = ref('')
 
 /** Built-in lists used when the consumer declared none. */
@@ -54,13 +58,14 @@ const groups = computed(() => props.groups ?? fallbackGroups.value)
  * Counts come from facets over the view projection, so they do not drop to zero
  * once a value is picked — otherwise there would be no way back.
  */
-function optionsOf(group: FilterGroupDef): { value: string; label: string; count: number }[] {
+function optionsOf(group: FilterGroupDef): { value: string; label: string; count: number; color?: string }[] {
   const counts = props.facets.groups.get(group.id) ?? fallbackCounts(group.id)
 
   const declared = group.options?.map((option) => ({
     value: option.value,
     label: option.label ?? option.value,
     count: counts.get(option.value) ?? 0,
+    ...(option.color !== undefined ? { color: option.color } : {}),
   }))
 
   const options =
@@ -142,7 +147,7 @@ defineExpose({ groupValuesOf })
     <button
       type="button"
       class="vam-filter__button"
-      :class="{ 'vam-filter__button--active': open }"
+      :class="{ 'vam-filter__button--active': open || activeCount > 0 }"
       :aria-label="t('filter.label')"
       :aria-expanded="open"
       @click="open = !open"
@@ -155,6 +160,16 @@ defineExpose({ groupValuesOf })
       <header class="vam-filter__head">
         <IconFilter class="vam-filter__head-icon" />
         <h3 class="vam-filter__title">{{ t('filter.label') }}</h3>
+        <button
+          type="button"
+          class="vam-filter__close"
+          :aria-label="t('filter.close')"
+          :title="t('filter.close')"
+          @click="open = false"
+        >
+          <IconChevron class="vam-filter__close-icon" />
+        </button>
+        <span class="vam-filter__spacer" />
         <button type="button" class="vam-filter__reset" :disabled="activeCount === 0" @click="reset">
           {{ t('filter.reset') }}
         </button>
@@ -203,6 +218,7 @@ defineExpose({ groupValuesOf })
               />
               <IconCheckbox v-else class="vam-filter__checkbox-icon" />
 
+              <i v-if="option.color" class="vam-filter__dot" :style="{ backgroundColor: option.color }" />
               <span class="vam-filter__option-label">{{ option.label }}</span>
               <span class="vam-filter__count">{{ option.count }}</span>
             </label>
@@ -224,18 +240,25 @@ defineExpose({ groupValuesOf })
   position: relative;
   align-items: center;
   justify-content: center;
-  gap: var(--vam-space-2);
-  padding: var(--vam-space-2);
+  box-sizing: border-box;
+  width: var(--vam-toolbar-height);
+  height: var(--vam-toolbar-height);
+  padding: 0;
   border: 0;
   border-radius: var(--vam-radius-md);
   background: var(--vam-surface);
-  color: var(--vam-fg-muted);
+  color: var(--vam-fg-subtle);
   cursor: pointer;
+  transition: background var(--vam-transition);
 }
 
-.vam-filter__button:hover,
+.vam-filter__button:hover {
+  background: var(--vam-surface-sunken);
+}
+
 .vam-filter__button--active {
-  color: var(--vam-fg-subtle);
+  background: var(--vam-accent-soft);
+  color: var(--vam-fg);
 }
 
 .vam-filter__button:focus-visible {
@@ -245,75 +268,118 @@ defineExpose({ groupValuesOf })
 
 .vam-filter__badge {
   position: absolute;
-  top: 0;
-  right: 0;
-  min-width: 14px;
-  border-radius: var(--vam-radius-sm);
+  top: -5px;
+  right: -5px;
+  box-sizing: border-box;
+  min-width: 16px;
+  height: 16px;
+  padding: 0 4px;
+  border-radius: 8px;
   background: var(--vam-accent);
   color: var(--vam-accent-fg);
-  font-size: var(--vam-font-size-sm);
+  font-size: 10px;
   font-weight: var(--vam-font-weight-bold);
-  line-height: 14px;
+  line-height: 16px;
   text-align: center;
 }
 
 .vam-filter__panel {
   position: absolute;
   z-index: 30;
-  top: calc(100% + var(--vam-space-1));
+  top: calc(100% + var(--vam-space-2));
   left: 0;
   display: flex;
   flex-direction: column;
   align-items: flex-start;
-  gap: var(--vam-space-2);
+  gap: var(--vam-space-4);
   box-sizing: border-box;
   width: var(--vam-filter-width);
-  /* Bounded by the canvas as well: the panel opens inside the map and must not
-     spill past it, or a scrollbar would appear. */
+  /* Down to the bottom of the canvas when the map says how tall it is, so the
+     panel reads as a side panel rather than a dropdown; bounded either way so it
+     cannot spill past the map. */
+  height: calc(
+    var(--vam-canvas-height, calc(var(--vam-filter-height) + 80px)) - var(--vam-toolbar-height) -
+      var(--vam-space-3) * 2 - var(--vam-space-2) - var(--vam-inset-bottom)
+  );
   max-height: min(var(--vam-filter-height), 80vh);
   padding: var(--vam-space-4);
   overflow: hidden;
   border-radius: var(--vam-radius-md);
   background: var(--vam-surface);
-  box-shadow: var(--vam-shadow-lg);
+  box-shadow: var(--vam-window-shadow);
+}
+
+/* Inside the map the panel runs the full height of the canvas. */
+.vam-toolbar .vam-filter__panel {
+  max-height: none;
 }
 
 .vam-filter__head {
   display: flex;
   flex: 0 0 auto;
   align-items: center;
-  gap: var(--vam-space-2);
+  gap: 2px;
   width: 100%;
+  margin-bottom: calc(var(--vam-space-2) * -1);
 }
 
 .vam-filter__head-icon {
   flex-shrink: 0;
-  color: var(--vam-fg-muted);
+  color: var(--vam-fg-subtle);
 }
 
 .vam-filter__title {
-  flex: 1 1 auto;
   margin: 0;
-  color: var(--vam-fg-subtle);
+  color: var(--vam-fg);
   font-size: var(--vam-font-size-lg);
   font-weight: var(--vam-font-weight-bold);
   line-height: var(--vam-line-height-lg);
 }
 
-.vam-filter__reset {
-  flex: 0 0 auto;
+.vam-filter__close {
+  display: flex;
+  align-items: center;
+  justify-content: center;
   padding: 0;
   border: 0;
+  border-radius: var(--vam-radius-sm);
   background: transparent;
-  color: var(--vam-fg-subtle);
-  font-family: var(--vam-font);
-  font-size: var(--vam-font-size-sm);
+  color: var(--vam-fg);
   cursor: pointer;
 }
 
+.vam-filter__close-icon {
+  transform: rotate(180deg);
+}
+
+.vam-filter__close:focus-visible {
+  outline: 2px solid var(--vam-focus-ring);
+  outline-offset: 1px;
+}
+
+.vam-filter__spacer {
+  flex: 1 1 auto;
+}
+
+.vam-filter__reset {
+  flex: 0 0 auto;
+  padding: 2px 6px;
+  border: 0;
+  border-radius: var(--vam-radius-sm);
+  background: transparent;
+  color: var(--vam-fg-subtle);
+  font-family: var(--vam-font);
+  font-size: 13px;
+  font-weight: var(--vam-font-weight-bold);
+  cursor: pointer;
+}
+
+.vam-filter__reset:hover:not(:disabled) {
+  background: var(--vam-accent-soft);
+}
+
 .vam-filter__reset:disabled {
-  color: var(--vam-fg-muted);
-  cursor: not-allowed;
+  visibility: hidden;
 }
 
 .vam-filter__reset:focus-visible {
@@ -354,7 +420,7 @@ defineExpose({ groupValuesOf })
   display: flex;
   flex: 1 1 auto;
   flex-direction: column;
-  gap: var(--vam-space-2);
+  gap: var(--vam-space-4);
   width: 100%;
   min-height: 0;
   overflow-y: auto;
@@ -363,15 +429,14 @@ defineExpose({ groupValuesOf })
 .vam-filter__group {
   display: flex;
   flex-direction: column;
-  gap: var(--vam-space-1);
+  gap: var(--vam-space-2);
 }
 
 .vam-filter__group-head {
   display: flex;
   align-items: center;
-  justify-content: space-between;
-  gap: var(--vam-space-2);
-  width: 100%;
+  align-self: flex-start;
+  gap: 2px;
   padding: 0;
   border: 0;
   background: transparent;
@@ -404,7 +469,7 @@ defineExpose({ groupValuesOf })
 .vam-filter__options {
   display: flex;
   flex-direction: column;
-  gap: var(--vam-space-1);
+  gap: var(--vam-space-2);
 }
 
 .vam-filter__option {
@@ -449,8 +514,15 @@ defineExpose({ groupValuesOf })
 
 .vam-filter__count {
   color: var(--vam-fg-muted);
-  font-family: var(--vam-font-mono);
   font-size: var(--vam-font-size-sm);
+  font-variant-numeric: tabular-nums;
+}
+
+.vam-filter__dot {
+  flex: 0 0 auto;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
 }
 
 .vam-filter__empty {

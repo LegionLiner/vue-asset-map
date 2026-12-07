@@ -1,6 +1,7 @@
 import { markRaw, type Component } from 'vue'
 import BaseNode from '../components/nodes/BaseNode.vue'
 import GroupNode from '../components/nodes/GroupNode.vue'
+import ClusterNode from '../components/nodes/ClusterNode.vue'
 import AssetEdge from '../components/edges/AssetEdge.vue'
 
 /**
@@ -13,6 +14,7 @@ import AssetEdge from '../components/edges/AssetEdge.vue'
  */
 export const NODE_TYPE_BASE = 'vam-node'
 export const NODE_TYPE_GROUP = 'vam-group'
+export const NODE_TYPE_CLUSTER = 'vam-cluster'
 export const EDGE_TYPE_BASE = 'vam-edge'
 
 /**
@@ -26,6 +28,7 @@ export function buildNodeTypes(custom?: Record<string, Component>): Record<strin
   const types: Record<string, Component> = {
     [NODE_TYPE_BASE]: markRaw(BaseNode),
     [NODE_TYPE_GROUP]: markRaw(GroupNode),
+    [NODE_TYPE_CLUSTER]: markRaw(ClusterNode),
   }
 
   for (const [name, component] of Object.entries(custom ?? {})) {

@@ -22,6 +22,11 @@ export interface NodeMarkerDef {
   color?: string
   /** Screen-reader label and tooltip. Falls back to `id`. */
   label?: string
+  /**
+   * A second line for the marker: the address range of a network, say. Shown in
+   * the tooltip and next to the label once the marker is pinned.
+   */
+  description?: string
   /** The full member set. Called once per graph change. */
   members?: (graph: AssetGraph) => Iterable<EntityId>
   /** Whether an entity carries this marker. Called once per entity. */
@@ -33,6 +38,7 @@ export interface ResolvedNodeMarker {
   id: string
   color: string
   label: string
+  description?: string
 }
 
 /** The node a connection-derived marker is built around. */

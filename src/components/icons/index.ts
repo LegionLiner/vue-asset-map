@@ -138,3 +138,51 @@ export const IconCheckboxChecked = svg(20, '0 0 20 20', [
     'stroke-linejoin': 'round',
   }),
 ])
+
+/* Heroicons outline geometry, 24×24, drawn at 1.5: the set the product's own
+   screens use, so the map's chrome matches the buttons around it. */
+const outline = (d: string): ReturnType<typeof h> => stroke(d, 1.5)
+
+/** Zoom in. */
+export const IconPlus = svg(18, '0 0 24 24', [outline('M12 4.5v15m7.5-7.5h-15')])
+
+/** Zoom out. */
+export const IconMinus = svg(18, '0 0 24 24', [outline('M5 12h14')])
+
+/** Fit the whole map: four arrows pointing out. */
+export const IconFit = svg(18, '0 0 24 24', [
+  outline(
+    'M3.75 3.75v4.5m0-4.5h4.5m-4.5 0L9 9M3.75 20.25v-4.5m0 4.5h4.5m-4.5 0L9 15M20.25 3.75h-4.5m4.5 0v4.5m0-4.5L15 9m5.25 11.25h-4.5m4.5 0v-4.5m0 4.5L15 15',
+  ),
+])
+
+/** Fold a branch: four arrows pointing in. */
+export const IconShrink = svg(12, '0 0 24 24', [
+  outline(
+    'M9 9V4.5M9 9H4.5M9 9 3.75 3.75M9 15v4.5M9 15H4.5M9 15l-5.25 5.25M15 9h4.5M15 9V4.5M15 9l5.25-5.25M15 15h4.5M15 15v4.5m0-4.5 5.25 5.25',
+  ),
+])
+
+/** Open a cluster: four arrows pointing out, small. */
+export const IconOpen = svg(11, '0 0 24 24', [
+  outline(
+    'M3.75 3.75v4.5m0-4.5h4.5m-4.5 0L9 9M3.75 20.25v-4.5m0 4.5h4.5m-4.5 0L9 15M20.25 3.75h-4.5m4.5 0v4.5m0-4.5L15 9m5.25 11.25h-4.5m4.5 0v-4.5m0 4.5L15 15',
+  ),
+])
+
+/** A chevron pointing right: "go on", or a collapsed control that opens. */
+export const IconChevronRight = svg(16, '0 0 24 24', [outline('m8.25 4.5 7.5 7.5-7.5 7.5')])
+
+/** Close, at the size of the other controls. */
+export const IconCross = svg(16, '0 0 24 24', [outline('M6 18 18 6M6 6l12 12')])
+
+/** Play. */
+export const IconPlay = svg(14, '0 0 24 24', [
+  h('path', { fill: 'currentColor', d: 'M8.25 6v12l8.25-6-8.25-6Z' }),
+])
+
+/** Pause. */
+export const IconPause = svg(14, '0 0 24 24', [
+  h('rect', { x: 6.5, y: 5.5, width: 4, height: 13, rx: 1.2, fill: 'currentColor' }),
+  h('rect', { x: 13.5, y: 5.5, width: 4, height: 13, rx: 1.2, fill: 'currentColor' }),
+])

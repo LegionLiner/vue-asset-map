@@ -1,5 +1,6 @@
 import { inject, provide, type Component, type ComputedRef, type InjectionKey, type Slot } from 'vue'
-import type { EntityId, AssetEntity } from '../types/entity'
+import type { EntityId, AssetEntity, Sublabel } from '../types/entity'
+import type { ClusterRingSegment, MapCluster } from '../types/cluster'
 import type { AssetGraph } from '../types/graph'
 import type { ProjectionResult } from '../types/view'
 import type { CollapsedGroup } from '../types/collapse'
@@ -41,7 +42,19 @@ export interface MapContext {
    * Resolved here rather than in the node so a custom node inherits the same
    * rules instead of reimplementing them.
    */
-  sublabelsOf: (id: EntityId) => readonly string[]
+  sublabelsOf: (id: EntityId) => readonly Sublabel[]
+
+  /** Circle diameter of a node, in px: from `nodeSize`, or by depth. */
+  diameterOf: (id: string) => number
+  /**
+   * Whether the label plate is drawn right now: by `labelMinZoom`, and always
+   * for a node that is selected, hovered, matched or threatened.
+   */
+  isLabelShown: (id: string) => boolean
+  /** Which geometry edges are drawn with. */
+  edgePath: ComputedRef<'bezier' | 'straight'>
+  /** Whether the map draws its own tooltips; native `title`s step aside while it does. */
+  tooltips: ComputedRef<boolean>
 
   /**
    * Looks up a map slot by name.
@@ -54,6 +67,10 @@ export interface MapContext {
 
   statusColorOf: (status: string | undefined) => string | undefined
   iconFor: (type: string) => Component | undefined
+  /** Human name of an entity type, from `themeConfig.kindLabels`. */
+  kindLabelOf: (type: string) => string
+  /** Human name of a status, from `themeConfig.statusLabels`. */
+  statusLabelOf: (status: string) => string
   /** The declared kind behind a `link.type`, if the consumer declared one. */
   linkTypeOf: (type: string | undefined) => LinkTypeDef | undefined
   groupById: (groupId: string) => CollapsedGroup | undefined
@@ -65,6 +82,10 @@ export interface MapContext {
   hasChildren: (id: string) => boolean
   isSubtreeCollapsed: (id: string) => boolean
   onToggleSubtree: (id: string) => void
+  /** How many nodes a folded branch hides, for the "+N" badge. */
+  hiddenCountOf: (id: string) => number
+  /** The node's folded branch hides an entity under threat. */
+  hidesThreat: (id: string) => boolean
 
   isSelected: (id: string) => boolean
   isMatched: (id: string) => boolean
@@ -72,6 +93,32 @@ export interface MapContext {
   isHighlighted: (id: string) => boolean
   isEdgeHighlighted: (edgeId: string) => boolean
   isEdgeDimmed: (edgeId: string) => boolean
+  /** The edge touches what is selected or focused: drawn bolder, in its own colour. */
+  isEdgeRelated: (edgeId: string) => boolean
+  /** The edge was clicked and its window is open. */
+  isEdgeSelected: (edgeId: string) => boolean
+  /** One end of the edge is under threat. */
+  isEdgeThreat: (edgeId: string) => boolean
+  isEdgeFaded: (edgeId: string) => boolean
+
+  /** The node is under threat — see `threatened`. */
+  isThreatened: (id: string) => boolean
+  /** The node is drawn faded — see `faded`. */
+  isFaded: (id: string) => boolean
+  isHovered: (id: string) => boolean
+  /** A cluster holds the selected node. */
+  containsSelection: (id: string) => boolean
+  /** How many search hits a cluster holds. */
+  matchCountOf: (id: string) => number
+  /** Arcs of a cluster's ring. */
+  clusterRingOf: (cluster: MapCluster) => readonly ClusterRingSegment[]
+  onClusterClick: (id: string, event: MouseEvent) => void
+
+  /**
+   * The pointer entered or left something worth describing. `undefined` hides
+   * the tooltip.
+   */
+  onHover: (target: { kind: 'node' | 'edge' | 'marker'; id: string } | undefined, event?: MouseEvent) => void
 
   /** Membership markers of a node: the dots under its label. */
   markersFor: (id: EntityId) => readonly ResolvedNodeMarker[]
@@ -83,6 +130,11 @@ export interface MapContext {
    * leaving every other one bright makes the row read as unaffected.
    */
   isMarkerDimmed: (markerId: string) => boolean
+  /** The marker in effect — hovered or pinned — for colouring sublabel lines. */
+  activeMarker: ComputedRef<string | undefined>
+  isMarkerSelected: (markerId: string) => boolean
+  /** A dot was clicked: pins its marker, or unpins it. */
+  onMarkerClick: (markerId: string) => void
   onMarkerEnter: (markerId: string) => void
   onMarkerLeave: () => void
   onMarkerFocus: (markerId: string) => void

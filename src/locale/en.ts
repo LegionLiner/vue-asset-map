@@ -91,7 +91,40 @@ export const en: LocaleMessages = {
   'minimap.label': 'Overview map',
 
   'marker.membership': 'Membership: {label}',
+  'marker.count': '{count} {count|node|nodes}',
+  'marker.clear': 'Clear highlight',
+  'marker.pin': 'Click to pin the highlight',
+  'marker.unpin': 'Click to clear the highlight',
 
   'node.status': 'Status: {status}',
   'node.badges': 'Badges: {count}',
+  'node.hidden': 'Folded nodes: {count}',
+  'node.expandBranch': 'Expand branch',
+  'node.collapseBranch': 'Collapse branch',
+
+  'legend.total': '{count} {count|node|nodes}',
+  'legend.shown': 'Showing {visible} of {total} {total|node|nodes}',
+  'legend.markers': 'Markers',
+  'legend.collapsed': 'Folded branches: {count}',
+  'legend.expandAll': 'Expand all',
+
+  'ladder.label': 'Detail',
+  'ladder.collapse': 'Collapse detail levels',
+  'ladder.expand': 'Expand detail levels',
+
+  'cluster.members': '{count} {count|node|nodes}',
+  'cluster.hint': 'Click to expand',
+  'cluster.matches': 'Matches inside: {count}',
+
+  'tooltip.links': '{count} {count|connection|connections}',
+
+  'search.inGroup': 'in “{label}”',
+
+  'pill.close': 'Close',
+
+  'timeline.label': 'Change timeline',
+  'timeline.play': 'Play',
+  'timeline.pause': 'Pause',
+  'timeline.close': 'Close the timeline',
+  'timeline.seek': 'Go to moment',
 }

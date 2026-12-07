@@ -2,6 +2,7 @@ import type { EntityId, AssetEntity } from '../types/entity'
 import type { AssetGraph } from '../types/graph'
 import type { FacetCounts, FilterGroupDef, FilterOptions, FilterResult, FilterState } from '../types/filter'
 import { ancestorsOf, matchesLayers, otherEnd } from './graph'
+import { sublabelText } from './sublabel'
 import {
   cidrContains,
   isIPv4Wildcard,
@@ -67,7 +68,7 @@ function matchesGroups(
 
 /** Default searchable fields: the label plus every sublabel. */
 export function defaultSearchFields(entity: AssetEntity): string[] {
-  return entity.sublabels ? [entity.label, ...entity.sublabels] : [entity.label]
+  return entity.sublabels ? [entity.label, ...entity.sublabels.map(sublabelText)] : [entity.label]
 }
 
 /**

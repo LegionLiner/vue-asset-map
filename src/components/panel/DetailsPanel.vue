@@ -6,6 +6,7 @@ import MapWindow from '../MapWindow.vue'
 import { useMapContext } from '../../composables/useMapContext'
 import { incidentLinks, otherEnd } from '../../core/graph'
 import { applyFields, fieldFromInput } from '../../core/field'
+import { sublabelText } from '../../core/sublabel'
 import type { AssetEntity, XY } from '../../types/entity'
 import type { FieldDef } from '../../types/field'
 import type { DetailsTabDef } from '../../types/props'
@@ -50,6 +51,8 @@ const props = withDefaults(
 const emit = defineEmits<{
   close: []
   save: [entity: AssetEntity<unknown>]
+  /** Forwarded from the window: whether it stands docked, and how wide. */
+  'dock-change': [state: { docked: boolean; width: number }]
 }>()
 
 const map = useMapContext()
@@ -83,6 +86,10 @@ function selectTab(id: string): void {
 }
 
 const statusColor = computed(() => map.statusColorOf(props.entity.status))
+
+const icon = computed(() => map.iconFor(props.entity.type))
+const threatened = computed(() => map.isThreatened(props.entity.id))
+const addresses = computed(() => (props.entity.sublabels ?? []).map(sublabelText).join(', '))
 
 const neighbors = computed(() =>
   incidentLinks(map.graph.value, props.entity.id)
@@ -122,6 +129,8 @@ const titleSlot = computed(() => map.slot('details-title'))
 const tabsSlot = computed(() => map.slot('details-tabs'))
 /** `#details-edit` replaces the form with the consumer's own controls. */
 const editSlot = computed(() => map.slot('details-edit'))
+/** `#details-footer` replaces the Edit and Save buttons with the consumer's own row. */
+const footerSlot = computed(() => map.slot('details-footer'))
 
 const close = (): void => emit('close')
 
@@ -145,6 +154,17 @@ function cancelEdit(): void {
 function setValue(key: string, value: unknown): void {
   draft.value = { ...draft.value, [key]: value }
 }
+
+/** What `#details-footer` receives: the record and the actions the built-in buttons perform. */
+const footerSlotProps = computed(() => ({
+  entity: props.entity,
+  close,
+  editing: editing.value,
+  canEdit: canEdit.value,
+  startEdit,
+  save,
+  cancel: cancelEdit,
+}))
 
 /** Everything `#details-edit` needs to build a form out of its own controls. */
 const editSlotProps = computed(() => ({
@@ -197,6 +217,7 @@ watch(
     :collapse-label="map.t('details.collapseWindow')"
     :expand-label="map.t('details.expandWindow')"
     @close="close"
+    @dock-change="emit('dock-change', $event)"
   >
     <!-- The caption is a slot rather than the `title` prop whenever
          `#details-title` is filled: a prop can only carry a string, and a
@@ -209,16 +230,26 @@ watch(
     <div v-if="showHeading" class="vam-window__heading">
       <component :is="headerSlot" v-if="headerSlot" :entity="entity" :close="close" />
       <template v-else>
-        <span class="vam-window__title">{{ entity.label }}</span>
-        <span class="vam-window__subtitle">
-          <span class="vam-window__kind">{{ entity.type }}</span>
-          <template v-if="entity.status">
-            <span
-              class="vam-window__status"
-              :style="statusColor ? { backgroundColor: statusColor } : undefined"
-            />
-            <span>{{ entity.status }}</span>
-          </template>
+        <span
+          class="vam-window__avatar"
+          :class="{ 'vam-window__avatar--threat': threatened }"
+          aria-hidden="true"
+        >
+          <component :is="icon" v-if="icon" />
+        </span>
+        <span class="vam-window__heading-text">
+          <span class="vam-window__title">{{ entity.label }}</span>
+          <span class="vam-window__subtitle">
+            <span class="vam-window__kind">{{ map.kindLabelOf(entity.type) }}</span>
+            <template v-if="entity.status">
+              <span
+                class="vam-window__status"
+                :style="statusColor ? { backgroundColor: statusColor } : undefined"
+              />
+              <span>{{ map.statusLabelOf(entity.status) }}</span>
+            </template>
+          </span>
+          <span v-if="addresses" class="vam-window__addresses">{{ addresses }}</span>
         </span>
       </template>
     </div>
@@ -243,7 +274,10 @@ watch(
           :aria-selected="activeTab === tab.id"
           @click="selectTab(tab.id)"
         >
-          {{ tab.label }}
+          <span class="vam-window__tab-label" :data-label="tab.label">{{ tab.label }}</span>
+          <span v-if="tab.count !== undefined && tab.count > 0" class="vam-window__tab-count">
+            {{ tab.count }}
+          </span>
         </button>
       </div>
     </template>
@@ -316,7 +350,10 @@ watch(
     <!-- Pinned under the body rather than in the title bar: the bar is 24px of
          drag handle with two 20px buttons already, and a third that rewrites the
          whole window would be the easiest of the three to hit by accident. -->
-    <div v-if="canEdit" class="vam-window__actions">
+    <div v-if="footerSlot" class="vam-window__footer">
+      <component :is="footerSlot" v-bind="footerSlotProps" />
+    </div>
+    <div v-else-if="canEdit" class="vam-window__actions">
       <button v-if="editing" type="button" class="vam-window__action" @click="cancelEdit">
         {{ map.t('confirm.cancel') }}
       </button>
@@ -338,34 +375,70 @@ watch(
 .vam-details {
   top: var(--vam-details-top);
   right: var(--vam-space-3);
+  max-height: calc(100% - var(--vam-details-top) - var(--vam-space-3) - var(--vam-inset-bottom));
 }
 
 .vam-window__heading {
   display: flex;
+  flex: 0 0 auto;
+  align-items: center;
+  gap: var(--vam-space-2);
+  min-width: 0;
+}
+
+.vam-window__avatar {
+  display: flex;
+  flex: 0 0 auto;
+  align-items: center;
+  justify-content: center;
+  width: 32px;
+  height: 32px;
+  border-radius: 50%;
+  background: var(--vam-surface-sunken);
+  color: var(--vam-fg-subtle);
+}
+
+.vam-window__avatar svg {
+  width: 18px;
+  height: 18px;
+}
+
+.vam-window__avatar--threat {
+  background: var(--vam-danger-soft);
+  color: var(--vam-danger);
+}
+
+.vam-window__heading-text {
+  display: flex;
+  flex: 1 1 auto;
   flex-direction: column;
-  gap: var(--vam-space-1);
   min-width: 0;
 }
 
 .vam-window__title {
   overflow: hidden;
   font-size: var(--vam-font-size-lg);
-  font-weight: var(--vam-font-weight-bold);
   line-height: var(--vam-line-height-lg);
   text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
-.vam-window__subtitle {
+.vam-window__subtitle,
+.vam-window__addresses {
   display: flex;
   align-items: center;
   gap: var(--vam-space-2);
-  color: var(--vam-fg-muted);
+  overflow: hidden;
+  color: var(--vam-fg-subtle);
   font-size: var(--vam-font-size-sm);
+  line-height: var(--vam-line-height-sm);
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
-.vam-window__kind {
-  letter-spacing: 0.04em;
-  text-transform: uppercase;
+.vam-window__addresses {
+  display: block;
+  font-variant-numeric: tabular-nums;
 }
 
 .vam-window__status {
@@ -378,18 +451,22 @@ watch(
 .vam-window__tabs {
   display: flex;
   flex: 0 0 auto;
-  gap: var(--vam-space-1);
-  border-bottom: 1px solid var(--vam-border);
+  border-bottom: 1px solid var(--vam-window-border);
 }
 
 .vam-window__tab {
-  padding: var(--vam-space-1) var(--vam-space-2);
+  display: flex;
+  align-items: center;
+  gap: var(--vam-space-1);
+  margin-bottom: -1px;
+  padding: 14px var(--vam-space-3);
   border: 0;
   border-bottom: 2px solid transparent;
   background: transparent;
-  color: var(--vam-fg-muted);
+  color: var(--vam-fg-subtle);
   font-family: var(--vam-font);
   font-size: var(--vam-font-size);
+  line-height: 16px;
   cursor: pointer;
 }
 
@@ -399,8 +476,44 @@ watch(
 
 .vam-window__tab--active {
   border-bottom-color: var(--vam-accent);
-  color: var(--vam-fg);
   font-weight: var(--vam-font-weight-bold);
+}
+
+/* Reserves the bold width, so tabs do not shift as the active one changes. */
+.vam-window__tab-label {
+  display: inline-flex;
+  flex-direction: column;
+  align-items: center;
+}
+
+.vam-window__tab-label::after {
+  height: 0;
+  overflow: hidden;
+  content: attr(data-label);
+  font-weight: var(--vam-font-weight-bold);
+  visibility: hidden;
+}
+
+.vam-window__tab-count {
+  padding: 0 5px;
+  border-radius: var(--vam-radius-sm);
+  background: var(--vam-surface-sunken);
+  color: var(--vam-fg-subtle);
+  font-size: 11px;
+  font-weight: var(--vam-font-weight-bold);
+  line-height: 16px;
+}
+
+/* A row of actions pinned under the body, across the full width of the window. */
+.vam-window__footer {
+  display: flex;
+  flex: 0 0 auto;
+  align-items: center;
+  justify-content: flex-end;
+  gap: var(--vam-space-2);
+  margin: 0 calc(var(--vam-space-4) * -1) calc(var(--vam-space-4) * -1);
+  padding: var(--vam-space-3) var(--vam-space-4);
+  border-top: 1px solid var(--vam-window-border);
 }
 
 .vam-window__tab:focus-visible {

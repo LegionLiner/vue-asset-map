@@ -39,6 +39,8 @@ const props = withDefaults(
 const emit = defineEmits<{
   close: []
   save: [link: AssetLink<unknown>]
+  /** Forwarded from the window: whether it stands docked, and how wide. */
+  'dock-change': [state: { docked: boolean; width: number }]
 }>()
 
 const map = useMapContext()
@@ -146,6 +148,7 @@ defineExpose({ editing })
     :collapse-label="map.t('details.collapseWindow')"
     :expand-label="map.t('details.expandWindow')"
     @close="emit('close')"
+    @dock-change="emit('dock-change', $event)"
   >
     <div class="vam-window__heading">
       <span class="vam-window__title vam-link-details__route">
@@ -227,6 +230,7 @@ defineExpose({ editing })
 .vam-link-details {
   top: var(--vam-details-top);
   right: var(--vam-space-3);
+  max-height: calc(100% - var(--vam-details-top) - var(--vam-space-3) - var(--vam-inset-bottom));
 }
 
 .vam-link-details__route {

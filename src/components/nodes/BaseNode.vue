@@ -3,14 +3,17 @@ import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { Handle, Position } from '@vue-flow/core'
 import { useMapContext, type ArrowDirection } from '../../composables/useMapContext'
 import type { AssetNodeData } from '../../composables/useFlowElements'
-import { IconExpand } from '../icons/index'
+import { IconExpand, IconShrink } from '../icons/index'
 
 /**
  * The default map node: a circle with an icon and a label plate beneath it.
  *
- * Circle size follows the node's level — root entities are drawn larger than
- * children, which is the only visual cue for depth; there is no field for it in
- * the data.
+ * Circle size follows `nodeSize`, or the node's level — root entities are drawn
+ * larger than children. The node's box is as wide as the widest label plate and
+ * as tall as the circle, with the circle in the middle: the layout reserves that
+ * width for every node, so the circle sits exactly where the layout put it
+ * whatever its label says. The plate hangs below the box and does not count
+ * towards it, so a label appearing or going away never resizes the node.
  *
  * Interactions go to the map context rather than to VueFlow events, so behaviour
  * does not depend on whether VueFlow's own selection is enabled and works the
@@ -38,8 +41,10 @@ const isRoot = computed(() => map.isRootNode(props.id))
 
 const hasChildren = computed(() => map.hasChildren(props.id) && map.showNodeToggle.value)
 const subtreeCollapsed = computed(() => map.isSubtreeCollapsed(props.id))
+const hiddenCount = computed(() => (subtreeCollapsed.value ? map.hiddenCountOf(props.id) : 0))
 
-const sublabels = computed(() => map.sublabelsOf(props.id))
+const sublabelItems = computed(() => map.sublabelsOf(props.id))
+const sublabels = computed(() => sublabelItems.value.map((item) => item.text))
 
 const badges = computed(() => (map.simplified.value ? [] : (entity.value?.badges ?? [])))
 
@@ -48,10 +53,14 @@ const statusColor = computed(() => map.statusColorOf(entity.value?.status))
 /** The status dot: present only while the entity has one and it is not switched off. */
 const status = computed(() => (map.showNodeStatus.value ? entity.value?.status : undefined))
 
-/** The label plate: dropped by `showNodeLabel`, and by the LOD level. */
-const showLabel = computed(() => map.showNodeLabel.value && !map.simplified.value)
+/** The label plate: dropped by `showNodeLabel`, the LOD level and `labelMinZoom`. */
+const showLabel = computed(
+  () => map.showNodeLabel.value && !map.simplified.value && map.isLabelShown(props.id),
+)
 
 const markers = computed(() => map.markersFor(props.id))
+
+const threatened = computed(() => map.isThreatened(props.id))
 
 /**
  * On an infected node the dots take the infection color whatever their own is:
@@ -61,6 +70,21 @@ const markers = computed(() => map.markersFor(props.id))
 function markerColor(marker: { color: string }): string {
   return map.isInfected(props.id) ? 'var(--vam-marker-infected)' : marker.color
 }
+
+/**
+ * A sublabel line steps back while a different marker is in effect: pointing at
+ * one network, the addresses in the others are noise.
+ */
+function sublabelDimmed(marker: string | undefined): boolean {
+  const active = map.activeMarker.value
+  return active !== undefined && marker !== undefined && marker !== active
+}
+
+/** Colour of a sublabel line: its own, or the danger colour on a node under threat. */
+function sublabelColor(item: { color?: string }): string | undefined {
+  return threatened.value ? 'var(--vam-danger)' : item.color
+}
+
 const icon = computed(() => (entity.value ? map.iconFor(entity.value.type) : undefined))
 
 /** `#node-{type}` replaces the contents of the circle. */
@@ -92,6 +116,8 @@ const slotProps = computed(() => ({
 
 const selected = computed(() => map.isSelected(props.id))
 
+const diameter = computed(() => map.diameterOf(props.id))
+
 const classes = computed(() => [
   'vam-node',
   `vam-node--type-${entity.value?.type ?? 'unknown'}`,
@@ -104,6 +130,9 @@ const classes = computed(() => [
     'vam-node--simplified': map.simplified.value,
     'vam-node--infected': map.isInfected(props.id),
     'vam-node--infection-source': map.isInfectionSource(props.id),
+    'vam-node--threat': threatened.value,
+    'vam-node--faded': map.isFaded(props.id),
+    'vam-node--hovered': map.isHovered(props.id),
   },
 ])
 
@@ -113,7 +142,11 @@ const ariaLabel = computed(() => {
   return status ? `${label}. ${map.t('node.status', { status })}` : label
 })
 
-const toggleLabel = computed(() => (subtreeCollapsed.value ? map.t('group.expand') : map.t('group.collapse')))
+const toggleLabel = computed(() =>
+  subtreeCollapsed.value
+    ? `${map.t('node.expandBranch')}. ${map.t('node.hidden', { count: hiddenCount.value })}`
+    : map.t('node.collapseBranch'),
+)
 
 /**
  * Whether this node offers grab points for drawing a link.
@@ -169,6 +202,28 @@ function onToggle(event: MouseEvent): void {
   map.onToggleSubtree(props.id)
 }
 
+function onPointerEnter(event: MouseEvent): void {
+  map.onHover({ kind: 'node', id: props.id }, event)
+}
+
+function onPointerMove(event: MouseEvent): void {
+  map.onHover({ kind: 'node', id: props.id }, event)
+}
+
+function onPointerLeave(): void {
+  map.onHover(undefined)
+}
+
+function onMarkerEnter(markerId: string, event: MouseEvent): void {
+  map.onMarkerEnter(markerId)
+  map.onHover({ kind: 'marker', id: markerId }, event)
+}
+
+function onMarkerLeave(): void {
+  map.onMarkerLeave()
+  map.onHover({ kind: 'node', id: props.id })
+}
+
 watch(element, (next) => map.registerNodeElement(props.id, next), { immediate: true })
 onBeforeUnmount(() => map.registerNodeElement(props.id, undefined))
 </script>
@@ -177,6 +232,7 @@ onBeforeUnmount(() => map.registerNodeElement(props.id, undefined))
   <div
     ref="element"
     :class="classes"
+    :style="{ '--vam-node-d': `${diameter}px` }"
     role="button"
     tabindex="0"
     :aria-label="ariaLabel"
@@ -186,15 +242,20 @@ onBeforeUnmount(() => map.registerNodeElement(props.id, undefined))
     @contextmenu="map.onNodeContextMenu(id, $event)"
     @keydown="onKeydown"
   >
-    <!-- Handles sit at the centre of the circle: edges run centre to centre, or
-         a radial layout would have every line leave from the same edge.
-         Declared first on purpose — an edge that names no handle resolves to
-         the first of its type, so these stay the anchors for drawn edges even
-         once the connectors below exist. -->
-    <Handle type="target" :position="Position.Top" class="vam-node__handle" />
-    <Handle type="source" :position="Position.Bottom" class="vam-node__handle" />
+    <div
+      class="vam-node__circle"
+      @mouseenter="onPointerEnter"
+      @mousemove="onPointerMove"
+      @mouseleave="onPointerLeave"
+    >
+      <!-- Handles sit at the centre of the circle: edges run centre to centre,
+           or a radial layout would have every line leave from the same edge.
+           Declared first on purpose — an edge that names no handle resolves to
+           the first of its type, so these stay the anchors for drawn edges even
+           once the connectors below exist. -->
+      <Handle type="target" :position="Position.Top" class="vam-node__handle" />
+      <Handle type="source" :position="Position.Bottom" class="vam-node__handle" />
 
-    <div class="vam-node__circle">
       <!-- One grab point per side of the circle, revealed on hover. They are
            inside the circle rather than on the node box because the node is
            circle plus label plate: hung off the node, "bottom" would land under
@@ -231,89 +292,126 @@ onBeforeUnmount(() => map.registerNodeElement(props.id, undefined))
         v-if="hasChildren"
         type="button"
         class="vam-node__toggle"
+        :class="{
+          'vam-node__toggle--folded': subtreeCollapsed,
+          'vam-node__toggle--threat': subtreeCollapsed && map.hidesThreat(id),
+        }"
         :aria-label="toggleLabel"
         :aria-expanded="!subtreeCollapsed"
         :title="toggleLabel"
         @click="onToggle"
       >
-        <IconExpand />
+        <template v-if="subtreeCollapsed && hiddenCount > 0">+{{ hiddenCount }}</template>
+        <IconExpand v-else-if="subtreeCollapsed" />
+        <IconShrink v-else />
       </button>
     </div>
 
-    <template v-if="showLabel">
-      <component :is="labelSlot" v-if="labelSlot" v-bind="{ ...slotProps, sublabels }" />
-      <div v-else class="vam-node__info">
-        <span class="vam-node__label">{{ entity?.label ?? id }}</span>
-        <span
-          v-for="(sublabel, index) in sublabels"
-          :key="sublabel"
-          :class="index === 0 ? 'vam-node__sublabel' : 'vam-node__sublabel-overlay'"
-        >
-          {{ sublabel }}
-        </span>
-      </div>
-    </template>
-
-    <span v-if="markers.length > 0 && !map.simplified.value" class="vam-node__markers">
-      <button
-        v-for="marker in markers"
-        :key="marker.id"
-        type="button"
-        class="vam-node__marker"
-        :class="{ 'vam-node__marker--dimmed': map.isMarkerDimmed(marker.id) }"
-        :aria-label="map.t('marker.membership', { label: marker.label })"
-        :title="marker.label"
-        @mouseenter="map.onMarkerEnter(marker.id)"
-        @mouseleave="map.onMarkerLeave()"
-        @focus="map.onMarkerFocus(marker.id)"
-        @blur="map.onMarkerLeave()"
-        @click.stop
-      >
-        <span class="vam-node__marker-dot" :style="{ backgroundColor: markerColor(marker) }" />
-      </button>
-    </span>
-
-    <span
-      v-if="!map.simplified.value && badges.length > 0"
-      class="vam-node__badges"
-      :aria-label="map.t('node.badges', { count: badges.length })"
+    <div
+      v-if="showLabel || (markers.length > 0 && !map.simplified.value) || badges.length > 0"
+      class="vam-node__below"
+      @mouseenter="onPointerEnter"
+      @mousemove="onPointerMove"
+      @mouseleave="onPointerLeave"
     >
-      <template v-for="badge in badges" :key="badge.id">
-        <component :is="badgeSlot" v-if="badgeSlot" v-bind="{ ...slotProps, badge }" />
-        <span
-          v-else
-          class="vam-node__badge"
-          :style="badge.color ? { backgroundColor: badge.color } : undefined"
-          :title="badge.tooltip"
-        >
-          {{ badge.id }}
-        </span>
+      <template v-if="showLabel">
+        <component :is="labelSlot" v-if="labelSlot" v-bind="{ ...slotProps, sublabels, sublabelItems }" />
+        <div v-else class="vam-node__info">
+          <span class="vam-node__label">{{ entity?.label ?? id }}</span>
+          <span
+            v-for="(item, index) in sublabelItems"
+            :key="`${index}:${item.text}`"
+            :class="[
+              index === 0 && item.color === undefined ? 'vam-node__sublabel' : 'vam-node__sublabel-overlay',
+              { 'vam-node__sublabel--dimmed': sublabelDimmed(item.marker) },
+            ]"
+            :style="sublabelColor(item) ? { color: sublabelColor(item) } : undefined"
+          >
+            {{ item.text }}
+          </span>
+        </div>
       </template>
-    </span>
+
+      <span v-if="markers.length > 0 && !map.simplified.value" class="vam-node__markers">
+        <button
+          v-for="marker in markers"
+          :key="marker.id"
+          type="button"
+          class="vam-node__marker"
+          :class="{
+            'vam-node__marker--dimmed': map.isMarkerDimmed(marker.id),
+            'vam-node__marker--selected': map.isMarkerSelected(marker.id),
+          }"
+          :aria-label="map.t('marker.membership', { label: marker.label })"
+          :aria-pressed="map.isMarkerSelected(marker.id)"
+          :title="map.tooltips.value ? undefined : marker.label"
+          @mouseenter="onMarkerEnter(marker.id, $event)"
+          @mouseleave="onMarkerLeave"
+          @focus="map.onMarkerFocus(marker.id)"
+          @blur="map.onMarkerLeave()"
+          @click.stop="map.onMarkerClick(marker.id)"
+        >
+          <span class="vam-node__marker-dot" :style="{ backgroundColor: markerColor(marker) }" />
+        </button>
+      </span>
+
+      <span
+        v-if="!map.simplified.value && badges.length > 0"
+        class="vam-node__badges"
+        :aria-label="map.t('node.badges', { count: badges.length })"
+      >
+        <template v-for="badge in badges" :key="badge.id">
+          <component :is="badgeSlot" v-if="badgeSlot" v-bind="{ ...slotProps, badge }" />
+          <span
+            v-else
+            class="vam-node__badge"
+            :style="badge.color ? { backgroundColor: badge.color } : undefined"
+            :title="badge.tooltip"
+          >
+            {{ badge.id }}
+          </span>
+        </template>
+      </span>
+    </div>
   </div>
 </template>
 
 <style>
 /*
- * The node is sized by its widest part, capped at the plate's ceiling: a host
- * called "NAS" gets a plate the width of the word, not a fixed slab with air
- * either side. Layout still reserves the ceiling for every node, so shrinking
- * one plate never lets a neighbour drift into its space.
+ * The node box: as wide as the widest plate, as tall as the circle.
+ *
+ * The width is the one the layout reserved, so the circle — centred in it — is
+ * where the layout meant it to be whatever the label says. The box itself does
+ * not take the pointer: the empty room either side of a small circle belongs to
+ * the canvas, or dragging next to a node would drag the node.
  */
 .vam-node {
+  position: relative;
   display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: var(--vam-node-label-gap);
-  width: max-content;
-  max-width: var(--vam-node-label-max-width);
+  justify-content: center;
+  width: var(--vam-node-label-max-width);
   color: var(--vam-fg);
-  font-family: var(--vam-font);
-  font-size: var(--vam-font-size-sm);
-  line-height: var(--vam-line-height-sm);
+  font-family: var(--vam-font-map);
+  font-size: var(--vam-label-font-size);
+  line-height: var(--vam-label-line-height);
   text-align: center;
   cursor: pointer;
+  pointer-events: none;
   transition: opacity var(--vam-transition);
+}
+
+/* VueFlow sets `pointer-events: all` inline on its wrapper; the room around the
+   circle has to stay the canvas's. Events from the circle and the plate still
+   bubble through the wrapper, so dragging and clicking work as before. */
+.vam-canvas .vue-flow__node-vam-node,
+.vam-canvas .vue-flow__node-vam-group,
+.vam-canvas .vue-flow__node-vam-cluster {
+  pointer-events: none !important;
+}
+
+.vam-node__circle,
+.vam-node__below > * {
+  pointer-events: auto;
 }
 
 /* The circle and the label plate are outlined separately rather than as one
@@ -329,14 +427,24 @@ onBeforeUnmount(() => map.registerNodeElement(props.id, undefined))
   outline-offset: 2px;
 }
 
-.vam-node--selected .vam-node__circle,
+.vam-node--selected .vam-node__circle {
+  border-color: var(--vam-node-strong);
+  border-width: 1.5px;
+  box-shadow: 0 0 0 6px var(--vam-node-halo);
+}
+
 .vam-node--selected .vam-node__info {
-  border-color: var(--vam-selection);
+  border-color: var(--vam-node-strong);
+  box-shadow: 0 0 0 0.5px var(--vam-node-strong);
 }
 
 .vam-node--matched .vam-node__circle,
 .vam-node--matched .vam-node__info {
   border-color: var(--vam-highlight);
+}
+
+.vam-node--matched .vam-node__circle {
+  box-shadow: 0 0 0 6px var(--vam-node-halo);
 }
 
 .vam-node--highlighted .vam-node__circle,
@@ -346,6 +454,10 @@ onBeforeUnmount(() => map.registerNodeElement(props.id, undefined))
 
 .vam-node--dimmed {
   opacity: var(--vam-dimmed-opacity);
+}
+
+.vam-node--faded {
+  opacity: var(--vam-faded-opacity);
 }
 
 /* Placed after the selection states on purpose: being captured outranks being
@@ -366,6 +478,57 @@ onBeforeUnmount(() => map.registerNodeElement(props.id, undefined))
   border-width: 2px;
 }
 
+/*
+ * Under threat: the danger colour on the ring, the icon and the plate, a soft
+ * halo, and a ring that keeps pulsing outwards — the one thing on the map that
+ * moves on its own, so the eye finds it without searching.
+ */
+.vam-node--threat .vam-node__circle {
+  border-color: var(--vam-danger);
+  border-width: 1.5px;
+  box-shadow: 0 0 0 5px var(--vam-danger-soft);
+  color: var(--vam-danger);
+}
+
+.vam-node--threat .vam-node__circle::after {
+  position: absolute;
+  inset: -4px;
+  border: 1.5px solid var(--vam-danger);
+  border-radius: 50%;
+  content: '';
+  opacity: 0;
+  pointer-events: none;
+  animation: vam-threat-pulse 1.6s ease-out infinite;
+}
+
+.vam-node--threat .vam-node__info {
+  border-color: var(--vam-danger);
+  background-color: var(--vam-label-bg);
+  background-image: linear-gradient(var(--vam-danger-soft), var(--vam-danger-soft));
+  color: var(--vam-danger);
+}
+
+.vam-node--threat .vam-node__label {
+  color: var(--vam-danger);
+}
+
+@keyframes vam-threat-pulse {
+  0% {
+    opacity: 0.5;
+    transform: scale(1);
+  }
+  100% {
+    opacity: 0;
+    transform: scale(1.55);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .vam-node--threat .vam-node__circle::after {
+    animation: none;
+  }
+}
+
 .vam-node__circle {
   position: relative;
   display: flex;
@@ -373,21 +536,20 @@ onBeforeUnmount(() => map.registerNodeElement(props.id, undefined))
   align-items: center;
   justify-content: center;
   box-sizing: border-box;
-  width: var(--vam-node-size);
-  height: var(--vam-node-size);
-  border: 1px solid var(--vam-border);
+  width: var(--vam-node-d, var(--vam-node-size));
+  height: var(--vam-node-d, var(--vam-node-size));
+  border: 1px solid var(--vam-node-border);
   border-radius: 50%;
-  background: var(--vam-surface);
+  background: var(--vam-node-bg);
   box-shadow: var(--vam-shadow-sm);
-  color: var(--vam-fg-muted);
+  color: var(--vam-node-icon);
+  transition:
+    box-shadow var(--vam-transition),
+    border-color var(--vam-transition);
 }
 
-.vam-node--root .vam-node__circle {
-  width: var(--vam-node-size-root);
-  height: var(--vam-node-size-root);
-}
-
-.vam-node:hover .vam-node__circle {
+.vam-node:hover .vam-node__circle,
+.vam-node--hovered .vam-node__circle {
   border-color: var(--vam-border-strong);
 }
 
@@ -488,49 +650,79 @@ onBeforeUnmount(() => map.registerNodeElement(props.id, undefined))
   transform: translateY(-50%) scale(1.25);
 }
 
+/* On the ring at the top-right, where a clock's "1" would be. */
 .vam-node__status {
   position: absolute;
-  top: 0;
-  right: 0;
+  top: calc(var(--vam-node-d, var(--vam-node-size)) * 0.146 - var(--vam-node-status-size) / 2);
+  right: calc(var(--vam-node-d, var(--vam-node-size)) * 0.146 - var(--vam-node-status-size) / 2);
   box-sizing: border-box;
   width: var(--vam-node-status-size);
   height: var(--vam-node-status-size);
-  border: 1px solid var(--vam-surface);
+  border: 1.5px solid var(--vam-node-bg);
   border-radius: 50%;
   background: var(--vam-status-unknown);
 }
 
+/* Top-left, opposite the status dot, so the two never overlap. Folded, it
+   turns into a count of what the branch hides. */
 .vam-node__toggle {
   position: absolute;
   top: calc(var(--vam-node-toggle-size) / -3);
-  right: calc(var(--vam-node-toggle-size) / -3);
+  left: calc(var(--vam-node-toggle-size) / -3);
   display: flex;
   align-items: center;
   justify-content: center;
-  width: var(--vam-node-toggle-size);
+  box-sizing: border-box;
+  min-width: var(--vam-node-toggle-size);
   height: var(--vam-node-toggle-size);
   padding: 0;
-  border: 1px solid var(--vam-border);
-  border-radius: 50%;
-  background: var(--vam-surface);
+  border: 1px solid var(--vam-node-border);
+  border-radius: calc(var(--vam-node-toggle-size) / 2);
+  background: var(--vam-node-bg);
   color: var(--vam-fg-subtle);
+  font-family: var(--vam-font-map);
+  font-size: 10px;
+  font-weight: var(--vam-font-weight-bold);
+  line-height: 1;
   cursor: pointer;
 }
 
-/* On root nodes the status dot and the toggle must not overlap. */
-.vam-node--root .vam-node__status {
-  top: 2px;
-  right: 2px;
+.vam-node__toggle--folded {
+  padding: 0 5px;
+  border-color: var(--vam-accent);
+  background: var(--vam-accent);
+  color: var(--vam-accent-fg);
+}
+
+/* The folded branch hides a threat: the count turns to the danger colour. */
+.vam-node__toggle--threat {
+  border-color: var(--vam-danger);
+  background: var(--vam-danger);
 }
 
 .vam-node__toggle:hover {
   border-color: var(--vam-border-strong);
-  background: var(--vam-surface-sunken);
 }
 
 .vam-node__toggle:focus-visible {
   outline: 2px solid var(--vam-focus-ring);
   outline-offset: 1px;
+}
+
+/* Hangs below the box rather than inside it: the box is the circle, and what
+   is under the circle may come and go without the node changing size. */
+.vam-node__below {
+  position: absolute;
+  top: calc(100% + var(--vam-node-label-gap));
+  left: 50%;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--vam-marker-offset);
+  width: max-content;
+  max-width: var(--vam-node-plate-max-width);
+  pointer-events: none;
+  transform: translateX(-50%);
 }
 
 .vam-node__info {
@@ -539,18 +731,17 @@ onBeforeUnmount(() => map.registerNodeElement(props.id, undefined))
   align-items: center;
   justify-content: center;
   box-sizing: border-box;
-  /* Follows the node's own width, which is its widest line up to the ceiling.
-     The floor keeps a two-letter name from collapsing to a sliver. */
-  width: 100%;
+  /* Sized by its widest line up to the ceiling. The floor keeps a two-letter
+     name from collapsing to a sliver. */
+  max-width: var(--vam-node-plate-max-width);
   min-width: var(--vam-node-label-min-width);
-  max-width: var(--vam-node-label-max-width);
   height: var(--vam-node-label-height);
   padding: var(--vam-node-label-padding);
   /* Always present but transparent, so selecting a node cannot shift its
      contents by a pixel. */
   border: 1px solid transparent;
   border-radius: var(--vam-node-label-radius);
-  background: var(--vam-surface);
+  background: var(--vam-label-bg);
   overflow: hidden;
   transition: border-color var(--vam-transition);
 }
@@ -570,6 +761,7 @@ onBeforeUnmount(() => map.registerNodeElement(props.id, undefined))
   line-height: var(--vam-node-sublabel-line);
   text-overflow: ellipsis;
   white-space: nowrap;
+  transition: opacity var(--vam-transition);
 }
 
 .vam-node__sublabel {
@@ -582,13 +774,14 @@ onBeforeUnmount(() => map.registerNodeElement(props.id, undefined))
   color: var(--vam-node-overlay-color);
 }
 
+.vam-node__sublabel--dimmed {
+  opacity: var(--vam-dimmed-opacity);
+}
+
 .vam-node__markers {
   display: flex;
   justify-content: center;
   gap: var(--vam-marker-gap);
-  /* Spacing lives here rather than in the container's gap: the plate and the
-     badges have their own distances, and one shared gap would break both. */
-  margin-top: calc(var(--vam-marker-offset) - var(--vam-node-label-gap));
 }
 
 .vam-node__marker {
@@ -613,6 +806,11 @@ onBeforeUnmount(() => map.registerNodeElement(props.id, undefined))
   outline-offset: 1px;
 }
 
+/* A pinned marker wears a ring, on every node that carries it. */
+.vam-node__marker--selected {
+  box-shadow: 0 0 0 1.2px var(--vam-fg);
+}
+
 /* Hovering one dot steps every other one back, on this node and on all the
    rest, so the row reads as "this membership, not those". */
 .vam-node__marker--dimmed {
@@ -626,8 +824,6 @@ onBeforeUnmount(() => map.registerNodeElement(props.id, undefined))
   background: var(--vam-marker-1);
 }
 
-/* Badges go under the plate, not inside it: inside there is room for exactly
-   three lines. */
 .vam-node__badges {
   display: flex;
   justify-content: center;
@@ -641,13 +837,5 @@ onBeforeUnmount(() => map.registerNodeElement(props.id, undefined))
   color: var(--vam-fg-subtle);
   font-size: var(--vam-font-size-sm);
   line-height: 14px;
-}
-
-/* LOD: below the zoom threshold only the circle with its icon remains, so the
-   plate's ceiling no longer applies. */
-.vam-node--simplified {
-  width: max-content;
-  max-width: none;
-  gap: 0;
 }
 </style>

@@ -91,7 +91,40 @@ export const ru: LocaleMessages = {
   'minimap.label': 'Обзорная карта',
 
   'marker.membership': 'Принадлежность: {label}',
+  'marker.count': '{count} {count|узел|узла|узлов}',
+  'marker.clear': 'Снять выделение',
+  'marker.pin': 'Нажмите, чтобы закрепить подсветку',
+  'marker.unpin': 'Нажмите, чтобы снять выделение',
 
   'node.status': 'Состояние: {status}',
   'node.badges': 'Метки: {count}',
+  'node.hidden': 'Свёрнуто узлов: {count}',
+  'node.expandBranch': 'Развернуть ветку',
+  'node.collapseBranch': 'Свернуть ветку',
+
+  'legend.total': '{count} {count|узел|узла|узлов}',
+  'legend.shown': 'Показано {visible} из {total} {total|узла|узлов|узлов}',
+  'legend.markers': 'Обозначения',
+  'legend.collapsed': 'Свёрнуто веток: {count}',
+  'legend.expandAll': 'Раскрыть все',
+
+  'ladder.label': 'Детализация',
+  'ladder.collapse': 'Свернуть детализацию',
+  'ladder.expand': 'Развернуть детализацию',
+
+  'cluster.members': '{count} {count|узел|узла|узлов}',
+  'cluster.hint': 'Нажмите, чтобы раскрыть',
+  'cluster.matches': 'Совпадений внутри: {count}',
+
+  'tooltip.links': '{count} {count|связь|связи|связей}',
+
+  'search.inGroup': 'в группе «{label}»',
+
+  'pill.close': 'Закрыть',
+
+  'timeline.label': 'Таймлайн изменений',
+  'timeline.play': 'Воспроизвести',
+  'timeline.pause': 'Пауза',
+  'timeline.close': 'Закрыть таймлайн',
+  'timeline.seek': 'Перейти к моменту',
 }

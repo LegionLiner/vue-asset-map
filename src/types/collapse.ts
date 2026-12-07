@@ -54,6 +54,14 @@ export interface AggregatedLink<L = unknown> extends AssetLink<L> {
   /** How many original links this edge stands for. */
   count: number
   sourceLinkIds: string[]
+  /**
+   * Original links by `type`, when the bundle mixes kinds.
+   *
+   * Set on the bundles a detail level makes between clusters: one edge there can
+   * stand for Ethernet and fibre at once, and hovering either kind in the
+   * legend has to light it up. `type` holds the most common of them.
+   */
+  typeCounts?: Readonly<Record<string, number>>
 }
 
 /** Edge of the collapsed graph: either a re-homed original or an aggregate. */

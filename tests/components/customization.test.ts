@@ -129,7 +129,7 @@ describe('оформление узла: любую часть можно убр
     )
 
     expect(keys.kind).toEqual(['entity', 'nodeId', 'simplified'])
-    expect(keys.label).toEqual(['entity', 'nodeId', 'simplified', 'sublabels'])
+    expect(keys.label).toEqual(['entity', 'nodeId', 'simplified', 'sublabels', 'sublabelItems'])
     expect(keys.status).toEqual(['entity', 'nodeId', 'simplified', 'status', 'statusColor'])
 
     wrapper.unmount()

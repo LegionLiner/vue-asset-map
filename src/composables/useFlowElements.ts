@@ -4,8 +4,9 @@ import type { Component } from 'vue'
 import type { EntityId, AssetEntity, XY } from '../types/entity'
 import type { AssetGraph } from '../types/graph'
 import type { CollapsedGroup, CollapseResult, CollapsedLink } from '../types/collapse'
+import type { MapCluster } from '../types/cluster'
 import { isAggregatedLink } from '../core/collapse'
-import { edgeTypeFor, nodeTypeFor, NODE_TYPE_GROUP } from '../registry/nodeRegistry'
+import { edgeTypeFor, nodeTypeFor, NODE_TYPE_CLUSTER, NODE_TYPE_GROUP } from '../registry/nodeRegistry'
 
 /** `node.data` of a node backed by a real entity. */
 export interface EntityNodeData<E = unknown> {
@@ -19,8 +20,14 @@ export interface GroupNodeData {
   group: CollapsedGroup
 }
 
+/** `node.data` of a cluster a detail level folded several nodes into. */
+export interface ClusterNodeData {
+  variant: 'cluster'
+  cluster: MapCluster
+}
+
 /** `node.data` of any node on the map; discriminated by `variant`. */
-export type AssetNodeData<E = unknown> = EntityNodeData<E> | GroupNodeData
+export type AssetNodeData<E = unknown> = EntityNodeData<E> | GroupNodeData | ClusterNodeData
 
 /** `edge.data` of every edge on the map. */
 export interface AssetEdgeData {
@@ -41,6 +48,8 @@ export interface UseFlowElementsParams<E, L> {
   visibleNodeIds?: ComputedRef<ReadonlySet<EntityId> | undefined>
   displayedLinks?: ComputedRef<readonly CollapsedLink<unknown>[]>
   displayedGroups?: ComputedRef<readonly CollapsedGroup[]>
+  /** Clusters of the current detail level, by id. */
+  clusters?: ComputedRef<ReadonlyMap<string, MapCluster>>
   nodeTypes: ComputedRef<Readonly<Record<string, Component>>>
   edgeTypes: ComputedRef<Readonly<Record<string, Component>>>
   draggable: Ref<boolean>
@@ -115,7 +124,16 @@ export function useFlowElements<E, L>(params: UseFlowElementsParams<E, L>): UseF
     const canConnect = connectable.value
     const templates = new Map<string, Node>()
 
+    const clusters = params.clusters?.value
     for (const id of collapsed.value.nodeIds) {
+      const cluster = clusters?.get(id)
+      if (cluster) {
+        // A cluster is a view of several nodes, not a thing on the map: it is
+        // neither dragged nor linked. Opening it is a zoom, not an edit.
+        templates.set(id, buildNode(id, NODE_TYPE_CLUSTER, { variant: 'cluster', cluster }, false, false))
+        continue
+      }
+
       const group = groupById.value.get(id)
 
       if (group) {

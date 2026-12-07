@@ -38,6 +38,7 @@ export type {
 export { default as AssetMap } from './components/AssetMap.vue'
 export { default as BaseNode } from './components/nodes/BaseNode.vue'
 export { default as GroupNode } from './components/nodes/GroupNode.vue'
+export { default as ClusterNode } from './components/nodes/ClusterNode.vue'
 export { default as AssetEdge } from './components/edges/AssetEdge.vue'
 export { default as MiniMap } from './components/MiniMap.vue'
 // Floating-window chrome: build custom windows for the `#windows` slot from it.
@@ -53,11 +54,19 @@ export { default as ContextMenu } from './components/ContextMenu.vue'
 export type { ContextMenuItem } from './components/ContextMenu.vue'
 export { default as ConfirmDialog } from './components/ConfirmDialog.vue'
 export { default as MapLegend } from './components/MapLegend.vue'
+// Pills over the canvas and the timeline bar: for the `#top-center` and `#bottom` slots.
+export { default as MapPill } from './components/MapPill.vue'
+export { default as MapTimeline } from './components/MapTimeline.vue'
+export type { TimelineEvent } from './components/MapTimeline.vue'
+export { default as RegionLayer } from './components/RegionLayer.vue'
 // The controls also work outside the map: they read the locale from context and
 // fall back to the built-in one when there is none.
 export { default as SearchInput } from './components/controls/SearchInput.vue'
 export { default as ViewSwitcher } from './components/controls/ViewSwitcher.vue'
 export { default as FilterMenu } from './components/controls/FilterMenu.vue'
+export type { SearchResultItem } from './components/controls/SearchInput.vue'
+export { default as ZoomControls } from './components/controls/ZoomControls.vue'
+export { default as DetailLadder } from './components/controls/DetailLadder.vue'
 
 // Node type registry, for assembling a custom set of components.
 export {
@@ -66,6 +75,7 @@ export {
   EDGE_TYPE_BASE,
   edgeTypeFor,
   NODE_TYPE_BASE,
+  NODE_TYPE_CLUSTER,
   NODE_TYPE_GROUP,
   nodeTypeFor,
 } from './registry/nodeRegistry'
@@ -78,6 +88,9 @@ export { useCollapse } from './composables/useCollapse'
 export { useLayout } from './composables/useLayout'
 export { useFlowElements } from './composables/useFlowElements'
 export { useVirtualization } from './composables/useVirtualization'
+export { useDetailLevels } from './composables/useDetailLevels'
+export type { UseDetailLevelsParams, UseDetailLevelsReturn } from './composables/useDetailLevels'
+export { useRegions } from './composables/useRegions'
 export type { VisibleSet } from './composables/useVirtualization'
 export { useSelection } from './composables/useSelection'
 export { resolveTheme } from './composables/useTheme'
@@ -87,6 +100,7 @@ export { useTranslate } from './composables/useTranslate'
 export { useMapContext } from './composables/useMapContext'
 export type { MapContext } from './composables/useMapContext'
 export type {
+  ClusterNodeData,
   EntityNodeData,
   GroupNodeData,
   AssetEdgeData,
@@ -94,14 +108,25 @@ export type {
 } from './composables/useFlowElements'
 export type { NodeSize } from './composables/useLayout'
 
-export { builtinLocales, createTranslator, defaultLocale, en, resolveLocale, ru } from './locale/index'
+export {
+  builtinLocales,
+  createTranslator,
+  defaultLocale,
+  en,
+  pluralForm,
+  resolveLocale,
+  ru,
+} from './locale/index'
 
 export type { FieldDef, FieldOption } from './types/field'
 export type { LinkTypeDef } from './types/linkType'
 
 export type {
+  DetailsFooterSlotProps,
   DetailsHeaderSlotProps,
   DetailsSlotProps,
+  MapTooltipTarget,
+  TooltipSlotProps,
   DetailsTabDef,
   LinkDetailsSlotProps,
   EditSlotProps,

@@ -94,9 +94,47 @@ export interface LocaleMessages {
   'minimap.label': string
 
   'marker.membership': string
+  /** Members of a marker, with a plural form: `{count} {count|узел|узла|узлов}`. */
+  'marker.count': string
+  'marker.clear': string
+  'marker.pin': string
+  'marker.unpin': string
 
   'node.status': string
   'node.badges': string
+  /** On the "+N" badge of a node whose branch is folded. */
+  'node.hidden': string
+  'node.expandBranch': string
+  'node.collapseBranch': string
+
+  /** Total in the legend: `{count} {count|узел|узла|узлов}`. */
+  'legend.total': string
+  /** Legend while a filter hides part of the map: `{visible}` of `{total}`. */
+  'legend.shown': string
+  /** Default title of a legend of markers. */
+  'legend.markers': string
+  'legend.collapsed': string
+  'legend.expandAll': string
+
+  'ladder.label': string
+  'ladder.collapse': string
+  'ladder.expand': string
+
+  'cluster.members': string
+  'cluster.hint': string
+  'cluster.matches': string
+
+  'tooltip.links': string
+
+  'search.inGroup': string
+
+  'pill.close': string
+
+  'timeline.label': string
+  'timeline.play': string
+  'timeline.pause': string
+  'timeline.close': string
+  'timeline.seek': string
 }
 
 export type LocaleKey = keyof LocaleMessages

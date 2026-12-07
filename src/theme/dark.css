@@ -5,31 +5,49 @@
  * `@media (prefers-color-scheme)`: the product has an explicit switch and it has
  * to beat the system setting. `theme: 'auto'` reads the system once at
  * initialisation and sets the class; from then on the user decides.
+ *
+ * Neutral greys rather than blue-black: the canvas sits inside an application
+ * whose dark surfaces are #1b1b1b and #202226, and a navy map in a grey page
+ * reads as a different product.
  */
 .vam-root.vam-theme-dark {
-  --vam-bg: #0f172a;
-  --vam-surface: #1b2438;
-  --vam-surface-raised: #232e46;
-  --vam-surface-sunken: #151d2f;
-  --vam-fg: #e5e9f0;
-  --vam-fg-subtle: #9db3d4;
-  --vam-fg-muted: #7c92b2;
-  --vam-fg-inverted: #0f172a;
-  --vam-border: #2e3a52;
-  --vam-border-strong: #435170;
+  --vam-bg: #202226;
+  --vam-surface: #2a2f38;
+  --vam-surface-raised: #2a2f38;
+  --vam-surface-sunken: #252a31;
+  --vam-fg: #e4e9f0;
+  --vam-fg-subtle: #8aa4c8;
+  --vam-fg-muted: #7f93b0;
+  --vam-fg-inverted: #1b1b1b;
+  --vam-border: #3b4352;
+  --vam-border-strong: #4d6d9a;
 
-  --vam-accent: #7c9fd4;
-  --vam-accent-fg: #0f172a;
-  --vam-accent-soft: rgba(124, 159, 212, 0.18);
-  --vam-focus-ring: #9db3d4;
-  --vam-selection: #7c9fd4;
+  --vam-accent: #4d6d9a;
+  --vam-accent-fg: #ffffff;
+  --vam-accent-soft: rgba(138, 164, 200, 0.14);
+  --vam-focus-ring: #8aa4c8;
+  --vam-selection: #8aa4c8;
   --vam-highlight: #e0a256;
   --vam-highlight-soft: rgba(224, 162, 86, 0.22);
 
-  --vam-edge: #55637f;
+  --vam-edge: #44526a;
   --vam-edge-active: #8b8ef2;
-  --vam-edge-dimmed: #2b3550;
-  --vam-edge-label-bg: #1b2438;
+  --vam-edge-dimmed: #2b313a;
+  --vam-edge-label-bg: #2a2f38;
+
+  --vam-danger: #e57373;
+  --vam-danger-soft: rgba(229, 115, 115, 0.14);
+  --vam-success: #5fab6b;
+
+  --vam-node-bg: #2a2f38;
+  --vam-node-border: #3b4352;
+  --vam-node-icon: #8aa4c8;
+  --vam-node-halo: rgba(138, 164, 200, 0.2);
+  --vam-node-strong: #8aa4c8;
+  --vam-label-bg: #2a2f38;
+  --vam-cluster-ring-off: #4d6d9a;
+  --vam-region-bg: rgba(27, 27, 27, 0.7);
+  --vam-region-border: #2b313a;
 
   /* On a dark background a light fill glares, so the infection fill is darker. */
   --vam-infected-bg: #3a2226;
@@ -43,23 +61,23 @@
   --vam-status-warning: #e0a256;
   --vam-status-unknown: #55637f;
 
-  --vam-node-label-color: #e5e9f0;
-  --vam-node-sublabel-color: #7c92b2;
+  --vam-node-label-color: #e4e9f0;
+  --vam-node-sublabel-color: #7f93b0;
   --vam-node-overlay-color: #8b8ef2;
 
   --vam-shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.4);
-  --vam-shadow-md: 0 2px 8px rgba(0, 0, 0, 0.45);
-  --vam-shadow-lg: 0 8px 32px rgba(0, 0, 0, 0.55);
+  --vam-shadow-md: 0 2px 4px rgba(0, 0, 0, 0.3);
+  --vam-shadow-lg: 0 8px 28px rgba(0, 0, 0, 0.45);
 
-  --vam-window-border: #32405d;
+  --vam-window-border: #3b4352;
   /* Darker and deeper than the light one: the same 8% black would be invisible
      against a dark canvas. */
-  --vam-window-shadow: 0 2px 4px 0 rgba(0, 0, 0, 0.45);
+  --vam-window-shadow: 0 2px 4px 0 rgba(0, 0, 0, 0.3);
 
   --vam-menu-danger: #e57373;
   --vam-menu-danger-soft: rgba(229, 115, 115, 0.16);
   /* Deeper than the light one: the same 45% would barely register on a dark map. */
-  --vam-confirm-scrim: rgba(0, 0, 0, 0.6);
+  --vam-confirm-scrim: rgba(0, 0, 0, 0.55);
 
-  --vam-canvas-dot: #2b3852;
+  --vam-canvas-dot: #2b313a;
 }

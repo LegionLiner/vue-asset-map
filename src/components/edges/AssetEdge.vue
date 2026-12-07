@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed } from 'vue'
-import { BaseEdge, EdgeLabelRenderer, getBezierPath, Position } from '@vue-flow/core'
+import { BaseEdge, EdgeLabelRenderer, getBezierPath, getStraightPath, Position } from '@vue-flow/core'
 import { useMapContext } from '../../composables/useMapContext'
 import type { AssetEdgeData } from '../../composables/useFlowElements'
 
@@ -32,6 +32,15 @@ const props = defineProps<{
 const map = useMapContext()
 
 const path = computed(() => {
+  if (map.edgePath.value === 'straight') {
+    const [d, labelX, labelY] = getStraightPath({
+      sourceX: props.sourceX,
+      sourceY: props.sourceY,
+      targetX: props.targetX,
+      targetY: props.targetY,
+    })
+    return { d, labelX, labelY }
+  }
   const [d, labelX, labelY] = getBezierPath({
     sourceX: props.sourceX,
     sourceY: props.sourceY,
@@ -53,6 +62,12 @@ const highlighted = computed(() => map.isEdgeHighlighted(props.id))
 // selection), and an edge has no business knowing about modes.
 const dimmed = computed(() => map.isEdgeDimmed(props.id))
 const infected = computed(() => map.isEdgeInfected(props.id))
+const related = computed(() => map.isEdgeRelated(props.id))
+const selected = computed(() => map.isEdgeSelected(props.id))
+const threat = computed(() => map.isEdgeThreat(props.id))
+const faded = computed(() => map.isEdgeFaded(props.id))
+
+const linkType = computed(() => map.linkTypeOf(link.value?.type))
 
 const classes = computed(() => [
   'vam-edge',
@@ -62,10 +77,13 @@ const classes = computed(() => [
     'vam-edge--dimmed': dimmed.value,
     'vam-edge--aggregated': aggregated.value,
     'vam-edge--infected': infected.value,
+    'vam-edge--related': related.value,
+    'vam-edge--selected': selected.value,
+    'vam-edge--threat': threat.value,
+    'vam-edge--faded': faded.value,
+    'vam-edge--typed': linkType.value?.color !== undefined,
   },
 ])
-
-const linkType = computed(() => map.linkTypeOf(link.value?.type))
 
 /**
  * Per-kind stroke, applied inline because the colour is data rather than theme.
@@ -76,15 +94,21 @@ const linkType = computed(() => map.linkTypeOf(link.value?.type))
  * than what is happening to it.
  */
 const typeStyle = computed<Record<string, string> | undefined>(() => {
-  if (highlighted.value || dimmed.value || infected.value) return undefined
-
-  const type = linkType.value
-  if (!type) return undefined
-
   const style: Record<string, string> = {}
-  if (type.color !== undefined) style.stroke = type.color
-  if (type.dash !== undefined) style.strokeDasharray = type.dash
-  if (type.width !== undefined) style.strokeWidth = `${type.width}px`
+
+  // A bundle is drawn heavier the more it carries — by the logarithm, so a
+  // hundred links do not paint a ribbon across the map.
+  if (aggregated.value && count.value > 1) {
+    const base = linkType.value?.width ?? 1.2
+    style['--vam-edge-bundle-width'] = `${(base + Math.log2(count.value) * 0.6).toFixed(2)}px`
+  }
+
+  if (!highlighted.value && !dimmed.value && !infected.value && !threat.value) {
+    const type = linkType.value
+    if (type?.color !== undefined) style.stroke = type.color
+    if (type?.dash !== undefined) style.strokeDasharray = type.dash
+    if (type?.width !== undefined && !aggregated.value) style.strokeWidth = `${type.width}px`
+  }
   return Object.keys(style).length > 0 ? style : undefined
 })
 
@@ -94,6 +118,9 @@ const labelSlot = computed(() => map.slot('edge-label'))
 const labelText = computed(() => {
   if (map.simplified.value) return undefined
   if (link.value?.label !== undefined) return link.value.label
+  // A bundle between clusters says how much it carries by its width; dozens of
+  // count badges across a zoomed-out map would be noise.
+  if (aggregated.value && link.value?.id.startsWith('cluster-link:')) return undefined
   if (aggregated.value) return map.t('link.aggregated', { count: count.value })
   return undefined
 })
@@ -110,6 +137,9 @@ const labelText = computed(() => {
     class="vam-edge__hit"
     @click="map.onEdgeClick(id, $event)"
     @contextmenu="map.onEdgeContextMenu(id, $event)"
+    @mouseenter="map.onHover({ kind: 'edge', id }, $event)"
+    @mousemove="map.onHover({ kind: 'edge', id }, $event)"
+    @mouseleave="map.onHover(undefined)"
   />
 
   <EdgeLabelRenderer v-if="labelText !== undefined || labelSlot">
@@ -147,7 +177,36 @@ const labelText = computed(() => {
 }
 
 .vam-edge--aggregated {
-  stroke-width: var(--vam-edge-width-active);
+  stroke-width: var(--vam-edge-bundle-width, var(--vam-edge-width-active));
+}
+
+/* A line in its kind's colour rests a little transparent: dozens of saturated
+   lines would outshout the nodes they connect. */
+.vam-edge--typed {
+  opacity: var(--vam-edge-opacity);
+}
+
+/* Touching the selection: full strength and a little heavier, colour kept —
+   which kind of link it is still matters. */
+.vam-edge--related {
+  opacity: 1;
+  stroke-width: calc(var(--vam-edge-bundle-width, var(--vam-edge-width)) + 1px);
+}
+
+.vam-edge--selected {
+  opacity: 1;
+  stroke-width: calc(var(--vam-edge-bundle-width, var(--vam-edge-width)) + 2.2px);
+}
+
+/* One end under threat: the line itself carries the alarm. */
+.vam-edge--threat {
+  stroke: var(--vam-danger);
+  stroke-dasharray: var(--vam-edge-threat-dash);
+  opacity: 0.85;
+}
+
+.vam-edge--faded {
+  opacity: var(--vam-faded-opacity);
 }
 
 .vam-edge--highlighted {

@@ -15,4 +15,11 @@ export interface ThemeConfig {
   statusColors?: Record<string, string>
   /** Entity `type` → icon component. */
   kindIcons?: Record<string, Component>
+  /**
+   * Entity `type` → human name, for tooltips and the make-up of a cluster.
+   * Omitted, the raw `type` is shown.
+   */
+  kindLabels?: Record<string, string>
+  /** Entity `status` → human name, for tooltips. Omitted, the raw `status` is shown. */
+  statusLabels?: Record<string, string>
 }
