@@ -376,6 +376,42 @@ describe('легенда', () => {
     wrapper.unmount()
   })
 
+  it('скрытые узлы не рисуются, но идут в общий счёт', async () => {
+    const wrapper = await mountMap({ showLegend: true, hiddenNodes: ['ws0', 'ws1'] })
+
+    expect(wrapper.find('.vam-legend__count').text()).toBe('Показано 11 из 13 узлов')
+    const shown = (id: string) => flowNodes(wrapper).find((n) => n.id === id)
+    expect(shown('ws0')?.hidden).toBe(true)
+    expect(shown('ws2')?.hidden).toBeFalsy()
+    // Связи скрытого узла уходят вместе с ним.
+    const edges = (wrapper.findComponent(VueFlow).props('edges') ?? []) as { id: string; hidden?: boolean }[]
+    expect(edges.some((e) => e.id === 'sw-ws0' && !e.hidden)).toBe(false)
+    expect(edges.some((e) => e.id === 'sw-ws2' && !e.hidden)).toBe(true)
+
+    // Место узла сохраняется: вернувшись, он встаёт туда же.
+    const before = shown('ws0')!.position
+    await wrapper.setProps({ hiddenNodes: [] })
+    await settle()
+    expect(shown('ws0')!.position).toEqual(before)
+    expect(wrapper.find('.vam-legend__count').text()).toBe('13 узлов')
+
+    wrapper.unmount()
+  })
+
+  it('поиск скрытые узлы не находит', async () => {
+    const wrapper = await mountMap({ searchMode: 'highlight', searchResults: 8, hiddenNodes: ['ws0', 'ws1'] })
+
+    const input = wrapper.find('.vam-search__input')
+    await input.trigger('focus')
+    await input.setValue('ws')
+    await settle()
+
+    expect(wrapper.findAll('.vam-search__result')).toHaveLength(4)
+    expect(wrapper.find('[aria-label^="ws0"]').exists()).toBe(false)
+
+    wrapper.unmount()
+  })
+
   it('свёрнутые ветки и «раскрыть все»', async () => {
     const wrapper = await mountMap({ showLegend: true, collapsedNodes: new Set(['sw']) })
 

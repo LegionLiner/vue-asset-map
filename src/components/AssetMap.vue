@@ -251,9 +251,23 @@ const collapseState = useCollapse(
 )
 
 const resolveVisual = (id: EntityId): string => collapseState.collapsed.value.groupOf.get(id) ?? id
+
+/** `hiddenNodes`: in the graph and the layout, not on screen. */
+const hiddenNodeIds = computed<ReadonlySet<EntityId>>(() => new Set(props.hiddenNodes ?? []))
+
+/**
+ * Whether anything is kept out of sight — by a filter or by `hiddenNodes`.
+ *
+ * Hidden nodes leave the picture exactly as a filter would, after the layout:
+ * a node that comes back finds its place where it was.
+ */
+const narrowed = computed(() => filterState.active.value || hiddenNodeIds.value.size > 0)
+
 const filteredProjection = computed<ProjectionResult>(() => {
-  if (!filterState.active.value) return projection.value
-  const entityIds = filterState.visibleIds.value
+  if (!narrowed.value) return projection.value
+  const hidden = hiddenNodeIds.value
+  const shown = filterState.active.value ? filterState.visibleIds.value : projection.value.entityIds
+  const entityIds = hidden.size === 0 ? shown : new Set([...shown].filter((id) => !hidden.has(id)))
   const linkIds = new Set<string>()
   for (const id of projection.value.linkIds) {
     const link = graph.value.links.get(id)!
@@ -323,13 +337,19 @@ const displayedLinks = computed(() => {
 })
 
 const visibleNodeIds = computed(() =>
-  filterState.active.value
-    ? new Set(Array.from(filteredProjection.value.entityIds, resolveVisual))
-    : undefined,
+  narrowed.value ? new Set(Array.from(filteredProjection.value.entityIds, resolveVisual)) : undefined,
 )
+
+/** Search and filter hits that are on screen: a hidden node is never a hit. */
+const shownMatchedIds = computed<ReadonlySet<EntityId>>(() => {
+  const hidden = hiddenNodeIds.value
+  const matched = filterState.matchedIds.value
+  if (hidden.size === 0) return matched
+  return new Set([...matched].filter((id) => !hidden.has(id)))
+})
 // Mapped onto what is drawn — a hit inside a cluster lights the cluster up.
 // Lazy: `resolveDisplay` needs the detail ladder, which is set up further down.
-const matchedVisualIds = computed(() => new Set(Array.from(filterState.matchedIds.value, resolveDisplay)))
+const matchedVisualIds = computed(() => new Set(Array.from(shownMatchedIds.value, resolveDisplay)))
 
 const displayedGroups = computed(() => {
   const groups = collapseState.groups.value
@@ -345,7 +365,7 @@ const displayedGroups = computed(() => {
   }
   // A matching descendant keeps the direct member that represents its branch.
   const members = new Set<EntityId>()
-  if (filterState.active.value) {
+  if (narrowed.value) {
     for (const id of scope.entityIds) {
       let cursor: EntityId | null = id
       while (cursor !== null && !members.has(cursor)) {
@@ -356,7 +376,7 @@ const displayedGroups = computed(() => {
   }
   return groups.map((group) => ({
     ...group,
-    memberIds: filterState.active.value ? group.memberIds.filter((id) => members.has(id)) : group.memberIds,
+    memberIds: narrowed.value ? group.memberIds.filter((id) => members.has(id)) : group.memberIds,
     internalLinkCount: internal.get(group.id) ?? 0,
   }))
 })
@@ -553,7 +573,7 @@ const { nodes, edges, nodeTemplates, edgeTemplates, isVisible, materialize } = u
   graph,
   collapsed: levels.topology,
   positionOf: levels.positionOf,
-  filterVisibleIds: computed(() => (filterState.active.value ? filterState.visibleIds.value : undefined)),
+  filterVisibleIds: computed(() => (narrowed.value ? filteredProjection.value.entityIds : undefined)),
   visibleNodeIds: displayVisibleIds,
   displayedLinks: drawnLinks,
   displayedGroups,
@@ -1106,6 +1126,13 @@ function measureCustomWindows(): void {
 
   const bounds = layer.getBoundingClientRect()
   const layerTop = bounds.top
+  // Top of the corner controls, the overview aside: it hides when the row moves
+  // over, and counting it would make the row step back and forth.
+  let cornerTop = Number.POSITIVE_INFINITY
+  for (const control of cornerEl.value?.children ?? []) {
+    if (control.classList.contains('vam-corner__minimap')) continue
+    cornerTop = Math.min(cornerTop, control.getBoundingClientRect().top)
+  }
   let occupied = 0
   let docked = 0
   for (const child of layer.children) {
@@ -1113,10 +1140,14 @@ function measureCustomWindows(): void {
     if (rect.height === 0) continue
     if (rect.top - layerTop > TOP_BAND_PX) continue
     occupied = Math.max(occupied, rect.bottom - layerTop)
-    // Docked on the right and unfolded: it covers that edge the way a details
-    // window does, and the corner controls have to move clear of it too.
+    // Docked on the right, unfolded and reaching down to the corner row: it
+    // covers the controls there, so they move clear of it. A window that ends
+    // above them leaves them where they are — the row must not jump on open.
     const atRight = bounds.right - rect.right <= TOP_BAND_PX
-    if (atRight && !child.classList.contains('vam-window--collapsed')) docked = Math.max(docked, rect.width)
+    const reachesCorner = rect.bottom > cornerTop - PANEL_GAP
+    if (atRight && reachesCorner && !child.classList.contains('vam-window--collapsed')) {
+      docked = Math.max(docked, rect.width)
+    }
   }
 
   customWindowsHeight.value = occupied
@@ -1224,6 +1255,32 @@ watch(
 )
 onScopeDispose(() => bottomObserver?.disconnect())
 
+/**
+ * Height of the bottom-right row — overview, ladder, zoom — exposed as
+ * `--vam-corner-height`, so an application window can stop short of it. A
+ * window that reaches down to the row pushes it left; one that ends above it
+ * does not, so the height changing — the ladder folding — is measured too.
+ */
+const cornerEl = ref<HTMLElement>()
+const cornerHeight = ref(0)
+let cornerObserver: ResizeObserver | undefined
+watch(
+  cornerEl,
+  (element) => {
+    cornerObserver?.disconnect()
+    cornerObserver = undefined
+    cornerHeight.value = element?.offsetHeight ?? 0
+    if (!element || typeof ResizeObserver === 'undefined') return
+    cornerObserver = new ResizeObserver(() => {
+      cornerHeight.value = cornerEl.value?.offsetHeight ?? 0
+      measureCustomWindows()
+    })
+    cornerObserver.observe(element)
+  },
+  { flush: 'post' },
+)
+onScopeDispose(() => cornerObserver?.disconnect())
+
 /** Gap kept between a panel and the controls beside it, in px. */
 const PANEL_GAP = 12
 /** The filter panel's width, mirroring `--vam-filter-width`. */
@@ -1271,6 +1328,8 @@ const canvasStyle = computed<Record<string, string> | undefined>(() => {
     style['--vam-details-top'] =
       `calc(var(--vam-windows-top) + ${customWindowsHeight.value}px + var(--vam-space-2))`
   }
+
+  if (cornerHeight.value > 0) style['--vam-corner-height'] = `${cornerHeight.value}px`
 
   const { left, right, bottom } = insets.value
   if (left > 0) style['--vam-inset-left'] = `${left}px`
@@ -2020,8 +2079,8 @@ const lodRevision = computed(() => {
     virtualization.version.value,
     nodeTemplates.value,
     edgeTemplates.value,
-    filterState.visibleIds.value,
-    filterState.matchedIds.value,
+    filteredProjection.value.entityIds,
+    shownMatchedIds.value,
     selection.value,
     highlightedNodeIds.value,
     highlightedEdgeIds.value,
@@ -2138,7 +2197,7 @@ function paintLod(context: CanvasRenderingContext2D, token: (name: string) => st
 const clusterMatchCounts = computed(() => {
   const counts = new Map<string, number>()
   if (!filterState.highlighting.value || levels.clusterById.value.size === 0) return counts
-  for (const id of filterState.matchedIds.value) {
+  for (const id of shownMatchedIds.value) {
     const display = resolveDisplay(id)
     if (levels.clusterById.value.has(display)) counts.set(display, (counts.get(display) ?? 0) + 1)
   }
@@ -2630,7 +2689,7 @@ const searchList = computed(() => {
     icon?: ReturnType<MapContext['iconFor']>
   }[] = []
   let total = 0
-  for (const id of filterState.matchedIds.value) {
+  for (const id of shownMatchedIds.value) {
     total += 1
     if (items.length >= limit) continue
     const entity = graph.value.entities.get(id)
@@ -2834,7 +2893,7 @@ defineExpose({
             <div class="vam-toolbar__search">
               <SearchInput
                 :model-value="filters.query"
-                :result-count="filterState.matchedIds.value.size"
+                :result-count="shownMatchedIds.size"
                 :results="searchList?.items"
                 :total="searchList?.total"
                 @update:model-value="patchFilters({ query: $event })"
@@ -2925,6 +2984,7 @@ defineExpose({
              docked window pushes the row left instead of covering it. -->
         <div
           v-if="showMinimap || showZoomControls || (showDetailLadder && levels.active.value)"
+          ref="cornerEl"
           class="vam-corner"
         >
           <MiniMap

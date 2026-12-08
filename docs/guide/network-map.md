@@ -78,6 +78,11 @@ folds into a cluster. When a threat hides inside a folded branch, the "+N" badge
 
 `faded` marks assets that exist but are not the point right now — not yet created at the moment a history view shows.
 
+`hiddenNodes` keeps assets in the data and in the layout but does not draw them: hidden by hand, or not yet existing at
+the moment a history view shows. The legend counts them in the total — "Showing 334 of 454 nodes" — search does not find
+them, and their connections hide with them. The layout keeps their place, so a node that comes back lands where it was
+and the map does not jump while history plays.
+
 ## Networks as markers
 
 Markers can now be pinned: a click on a dot under a label or on a legend row sets `v-model:selectedMarker`. The pinned

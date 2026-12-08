@@ -3,6 +3,25 @@
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## 1.4.0
+
+### Added
+
+- **Hidden nodes.** `hiddenNodes` keeps entities in the data and in the layout but does not draw them — hidden by hand,
+  or not yet existing at the moment a history view shows. The legend counts them in the total ("Showing 334 of 454
+  nodes"), search does not find them, their connections hide with them, and region outlines and clusters leave them
+  out. The layout keeps their place: a node that comes back lands where it was, and a replayed history does not jump.
+- **`--vam-corner-height`** on the canvas: the height of the bottom right row (detail levels, zoom buttons), so a
+  window docked to the right can end above it.
+
+### Fixed
+
+- **A tall window on the right no longer pushes the bottom right row aside.** The row moves left only for a window
+  that actually reaches down to it; a window ending above it leaves the detail levels and the zoom buttons where they
+  were.
+- **The filter panel scrolls without a visible scrollbar.** A long list of groups still scrolls with the wheel, touch
+  and keyboard.
+
 ## 1.3.1
 
 ### Fixed

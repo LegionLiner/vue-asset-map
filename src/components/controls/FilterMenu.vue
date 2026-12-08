@@ -424,6 +424,12 @@ defineExpose({ groupValuesOf })
   width: 100%;
   min-height: 0;
   overflow-y: auto;
+  /* Scrolls, but shows no bar: in a panel this narrow it is only noise. */
+  scrollbar-width: none;
+}
+
+.vam-filter__groups::-webkit-scrollbar {
+  display: none;
 }
 
 .vam-filter__group {

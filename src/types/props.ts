@@ -442,6 +442,15 @@ export interface AssetMapProps<E = unknown, L = unknown> {
    * not yet existing at the moment a history view shows, say.
    */
   faded?: EntityId[]
+  /**
+   * Entities kept in the data and in the layout but not drawn: hidden by hand,
+   * or not yet existing at the moment a history view shows.
+   *
+   * They count towards the legend total — "Showing 334 of 454 nodes" — and the
+   * layout keeps their place, so nodes do not shift when one comes back. Search
+   * does not find them, and their connections are hidden with them.
+   */
+  hiddenNodes?: readonly EntityId[]
 
   /**
    * Circle diameter of a node, in px.
