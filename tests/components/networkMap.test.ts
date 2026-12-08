@@ -226,6 +226,80 @@ describe('уровни детализации', () => {
     wrapper.unmount()
   })
 
+  it('кластер нового сегмента встаёт к узлам, когда раскладка их расставит', async () => {
+    // Перемотка истории: ветка была, пропала и вернулась, а раскладка ставит её
+    // узлы не сразу. Кластер должен встать к ним — и в props VueFlow, и на экране.
+    const engine = {
+      name: 'late',
+      async run(graph: { nodes: { id: string; pinned?: { x: number; y: number } }[] }) {
+        await new Promise((resolve) => setTimeout(resolve, 0))
+        return new Map(graph.nodes.map((n) => [n.id, n.pinned ?? { x: 0, y: 1200 }]))
+      },
+    }
+    const wrapper = await mountMap({ detailLevels, layout: { engine } })
+    await zoom(wrapper, 0.1)
+
+    const branch = [0, 1, 2].map((i) =>
+      node(`b${i}`, 0, 0, { seg: 'branch', grp: null, net: 'lan' }, { position: undefined }),
+    )
+    const settleLayout = async () => {
+      await settle()
+      await new Promise((resolve) => setTimeout(resolve, 10))
+      await settle()
+    }
+    // Ветка была, пропала и вернулась — как при перемотке истории назад и вперёд.
+    await wrapper.setProps({ entities: [...entities, ...branch] })
+    await settleLayout()
+    await wrapper.setProps({ entities })
+    await settleLayout()
+    await wrapper.setProps({ entities: [...entities, ...branch] })
+    await settleLayout()
+
+    const cluster = flowNodes(wrapper).find((n) => n.id === 'cluster:segments:branch')
+    expect(cluster).toBeDefined()
+    // Узлы ветки стоят на y = 1200, кластер — с ними, а не у начала координат.
+    expect(cluster!.position.y).toBeGreaterThan(1000)
+    // И нарисован там же: VueFlow рисует по computedPosition, а не по props.
+    const drawn = wrapper.find('.vue-flow__node[data-id="cluster:segments:branch"]')
+    const y = Number(/translate\([^,]+,\s*(-?[\d.]+)px\)/.exec(drawn.attributes('style') ?? '')?.[1])
+    expect(y).toBeGreaterThan(1000)
+
+    wrapper.unmount()
+  })
+
+  it('потерянное VueFlow обновление позиций восстанавливается следующим', async () => {
+    // VueFlow глушит props, пока пишет свой массив узлов, и обновление в это
+    // окно пропадает. Имитация: синхронизация props один раз ничего не делает.
+    const wrapper = await mountMap()
+    const flow = wrapper.findComponent(VueFlow)
+    const provides = (flow.vm.$ as unknown as { provides: Record<string | symbol, unknown> }).provides
+    const store = [...Object.getOwnPropertySymbols(provides), ...Object.keys(provides)]
+      .map(
+        (key) =>
+          provides[key as never] as {
+            findNode?: (id: string) => Node | undefined
+            setNodes: (nodes: Node[]) => void
+          },
+      )
+      .find((value) => typeof value?.findNode === 'function')!
+    const setNodes = store.setNodes
+    let dropped = 0
+    store.setNodes = (nodes) => {
+      if (dropped++ === 0) return
+      setNodes(nodes)
+    }
+
+    const moved = entities.map((e) => (e.id === 'sw' ? { ...e, position: { x: -700, y: 40 } } : e))
+    await wrapper.setProps({ entities: moved })
+    await settle()
+    store.setNodes = setNodes
+
+    expect(dropped).toBeGreaterThan(0)
+    expect(store.findNode!('sw')!.position).toEqual({ x: -700, y: 40 })
+
+    wrapper.unmount()
+  })
+
   it('лесенка показывает уровни и текущий', async () => {
     const wrapper = await mountMap({ detailLevels })
     await zoom(wrapper, 0.1)

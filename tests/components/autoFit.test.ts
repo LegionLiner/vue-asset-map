@@ -142,6 +142,36 @@ describe('autoFitView', () => {
     wrapper.unmount()
   })
 
+  it('смена вида с теми же узлами подгоняет сразу, а не при следующем пересчёте', async () => {
+    // Был баг: узлы уже измерены, `nodesReady` не мигает, запрос ждал и
+    // срабатывал на следующем шаге лесенки — карта улетала на общий план.
+    const wrapper = await mountMap({ view: 'physical', autoFitView: true })
+    await measured()
+    fitView.mockClear()
+
+    await wrapper.setProps({ view: 'logical' })
+    await settle()
+
+    expect(fitView).toHaveBeenCalledTimes(1)
+
+    fitView.mockClear()
+    await measured()
+
+    expect(fitView).not.toHaveBeenCalled()
+    wrapper.unmount()
+  })
+
+  it('масштаб, выбранный руками, отменяет ждущую подгонку', async () => {
+    const wrapper = await mountMap({ view: 'physical', autoFitView: true })
+
+    // Анимация масштаба в jsdom не заканчивается — ждать её незачем.
+    void (wrapper.vm as unknown as { zoomIn: () => Promise<void> }).zoomIn()
+    await measured()
+
+    expect(fitView).not.toHaveBeenCalled()
+    wrapper.unmount()
+  })
+
   it('смена вида без autoFitView подгонки не вызывает', async () => {
     const wrapper = await mountMap({ view: 'physical' })
     await measured()

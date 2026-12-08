@@ -482,6 +482,12 @@ const {
   setCenter,
   viewport: flowViewport,
   dimensions: canvasSize,
+  nodes: flowStoreNodes,
+  edges: flowStoreEdges,
+  findNode: findFlowNode,
+  findEdge: findFlowEdge,
+  setNodes: setFlowNodes,
+  setEdges: setFlowEdges,
 } = useVueFlow()
 
 /* ------------------------------------------------------- detail levels -- */
@@ -648,11 +654,25 @@ watch(
  *
  * It also drops the selection: a node selected in one view need not exist in the
  * next, and a selection you cannot see still dims everything around it.
+ *
+ * The refit waits for the new layout. When both views show the same nodes —
+ * the clusters of a far detail level, say — they are measured already and
+ * `nodesReady` never flips, so the fit happens here; otherwise the request
+ * would linger until some unrelated change, the next rung of the ladder, and
+ * throw the map back to the overview then.
  */
-watch(view, () => {
-  if (props.autoFitView) fitRequested.value = true
+watch(view, async () => {
   selectionState.clear()
   clearHighlight()
+  if (!props.autoFitView) return
+  fitRequested.value = true
+  await nextTick()
+  await layoutState.whenReady()
+  await nextTick()
+  if (fitRequested.value && nodesReady.value && !virtualized.value) {
+    fitRequested.value = false
+    void fitView()
+  }
 })
 
 /** Overview nodes: the visible ones, with positions already computed. */
@@ -2455,8 +2475,26 @@ async function fitView(): Promise<void> {
   if (bounds) await fitBounds(bounds, { padding: 0.2 })
 }
 
+/**
+ * Whoever moves the viewport on purpose — a rung of the ladder, a cluster, the
+ * zoom buttons, a wheel or a drag — has the last word: an auto-fit still
+ * waiting for its signal would undo the move as soon as the next set of nodes
+ * is measured.
+ */
+function cancelAutoFit(): void {
+  fitRequested.value = false
+}
+
+/** A move with a pointer or wheel behind it; the package's own flights have none. */
+function onMoveStart({ event }: { event: unknown }): void {
+  tooltip.value = undefined
+  const byHand = event instanceof Event || Boolean((event as { sourceEvent?: unknown } | null)?.sourceEvent)
+  if (byHand) cancelAutoFit()
+}
+
 /** Zooms by a factor around the middle of the free area. */
 async function zoomBy(factor: number): Promise<void> {
+  cancelAutoFit()
   const { x, y, zoom } = flowViewport.value
   const area = freeArea()
   const sx = area.left + (area.width - area.left - area.right) / 2
@@ -2473,6 +2511,7 @@ async function setDetailLevel(id: string): Promise<void> {
   const list = props.detailLevels ?? []
   const index = list.findIndex((level) => level.id === id)
   if (index < 0) return
+  cancelAutoFit()
   const target = levelTargetZoom(list, index)
   if (target === 'fit') {
     const bounds = layoutBounds()
@@ -2495,6 +2534,7 @@ async function setDetailLevel(id: string): Promise<void> {
  * ladder comes off — a click on a cluster must always open it up.
  */
 async function zoomToCluster(cluster: MapCluster): Promise<void> {
+  cancelAutoFit()
   let minX = Number.POSITIVE_INFINITY
   let minY = Number.POSITIVE_INFINITY
   let maxX = Number.NEGATIVE_INFINITY
@@ -2691,6 +2731,57 @@ function resetPositions(): void {
   layoutState.clearManualPositions()
 }
 
+/* --------------------------------------------- what VueFlow actually holds -- */
+
+/**
+ * Makes sure VueFlow holds what it was handed.
+ *
+ * VueFlow syncs its `nodes` and `edges` props both ways, and while it writes
+ * its own array back — a freshly mounted node reporting its size does that — it
+ * ignores the props until the next tick. An update landing in that window is
+ * lost for good: a cluster that came back while the layout was still running
+ * stayed where it first appeared, at the corner of the map, with its region
+ * outline drawn where it belonged. So after every update the store is checked
+ * against the props and, if an update went missing, set directly. Not during a
+ * drag: there the store is ahead of the props on purpose.
+ *
+ * Declared last: the watcher reads `flowElements` at once, and that reaches
+ * computeds declared further down.
+ */
+function flowNodeStale(node: { id: string; position: XY; hidden?: boolean }): boolean {
+  const held = findFlowNode(node.id)
+  return (
+    !held ||
+    held.position.x !== node.position.x ||
+    held.position.y !== node.position.y ||
+    Boolean(held.hidden) !== Boolean(node.hidden)
+  )
+}
+
+function flowEdgeStale(edge: { id: string; source: string; target: string; hidden?: boolean }): boolean {
+  const held = findFlowEdge(edge.id)
+  return (
+    !held ||
+    held.source !== edge.source ||
+    held.target !== edge.target ||
+    Boolean(held.hidden) !== Boolean(edge.hidden)
+  )
+}
+
+watch(
+  flowElements,
+  async () => {
+    await nextTick()
+    const { nodes: handed, edges: handedEdges } = flowElements.value
+    if (flowStoreNodes.value.some((node) => node.dragging)) return
+    if (flowStoreNodes.value.length > handed.length || handed.some(flowNodeStale)) setFlowNodes(handed)
+    if (flowStoreEdges.value.length > handedEdges.length || handedEdges.some(flowEdgeStale)) {
+      setFlowEdges(handedEdges)
+    }
+  },
+  { flush: 'post' },
+)
+
 defineExpose({
   getVisibleProjection: () => displayProjection.value,
   fitView,
@@ -2787,7 +2878,7 @@ defineExpose({
           :max-zoom="maxZoom"
           :default-viewport="viewport"
           @node-drag-stop="onNodeDragStop"
-          @move-start="tooltip = undefined"
+          @move-start="onMoveStart"
           @node-mouse-enter="
             ({ node }) => {
               if (previewNeighborsOnHover) hoveredNode = node.id

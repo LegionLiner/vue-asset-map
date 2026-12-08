@@ -3,6 +3,22 @@
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## 1.3.1
+
+### Fixed
+
+- **A view switch with `autoFitView` no longer throws the map back to the overview later.** When both views showed the
+  same nodes — the clusters of a far detail level, say — they were measured already, so the refit waited for the next
+  change of the visible set and fired on the next rung of the ladder or the next unfolded branch. The refit now happens
+  once the new layout is ready.
+- **Moving the viewport on purpose cancels a pending auto-fit.** A rung of the ladder, a click on a cluster, the zoom
+  buttons, a wheel or a drag have the last word over an auto-fit still waiting for its nodes to be measured.
+- **Nodes no longer stay where VueFlow last saw them.** VueFlow ignores its `nodes` and `edges` props while it writes
+  its own array back — a freshly mounted node reporting its size does that — and an update landing in that moment was
+  lost. A cluster that came back while the layout was still running (the map history replayed past the branch's
+  creation, say) stayed in the corner of the map, its region outline drawn where it belonged. The map now checks what
+  VueFlow holds after every update and sets it again when an update went missing.
+
 ## 1.3.0
 
 Everything the «Карта сети» mockups ask of a network map: a map of hundreds of assets that stays readable at any zoom.
